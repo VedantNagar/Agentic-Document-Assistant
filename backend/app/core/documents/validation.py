@@ -36,11 +36,11 @@ async def validate_document(file: UploadFile) -> None:
 
     max_size = settings.MAX_DOCUMENT_SIZE_MB * 1024 * 1024
 
-    file.file.seek(0)
+    await file.seek(0)
 
     content = await file.read(max_size + 1)
 
-    file.file.seek(0)
+    await file.seek(0)
 
     if len(content) > max_size:
         raise HTTPException(

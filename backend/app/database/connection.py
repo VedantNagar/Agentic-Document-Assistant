@@ -1,15 +1,11 @@
-from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
-import os
 
-load_dotenv()
-
-DATABASE_URL = os.getenv("DATABASE_URL")
+from app.config import settings
 
 # Create a single database engine.
 # The engine manages the connection to PostgreSQL.
-engine = create_engine(DATABASE_URL)
+engine = create_engine(settings.DATABASE_URL)
 
 
 # SessionLocal creates a new database session for each request.

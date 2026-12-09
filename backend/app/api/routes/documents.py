@@ -1,7 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+import io
+import uuid
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
+from app.core.documents.validation import validate_document
+from app.core.storage.factory import get_storage
 from app.database.connection import get_db
 from app.database.models.document import Document
 from app.database.models.workspace import Workspace
@@ -13,6 +18,66 @@ router = APIRouter(
     prefix="/workspaces/{workspace_id}/documents",
     tags=["Documents"]
 )
+
+
+# Upload a new document into a workspace
+@router.post(
+    "",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_201_CREATED
+)
+async def upload_document(
+    workspace_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    workspace = (
+        db.query(Workspace)
+        .filter(
+            Workspace.id == workspace_id,
+            Workspace.user_id == current_user.id
+        )
+        .first()
+    )
+
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found"
+        )
+
+    # Raises HTTP 400/413 if the file fails any check.
+    # Leaves the file pointer at position 0 when it passes.
+    await validate_document(file)
+
+    # Read the entire content once so we can:
+    #   a) measure the exact byte count for the DB record
+    #   b) hand a fresh BytesIO to storage (avoids sync/async seek issues)
+    content = await file.read()
+    file_size = len(content)
+
+    # uuid4 prefix prevents collisions if the same filename is uploaded twice
+    storage_key = f"workspaces/{workspace_id}/{uuid.uuid4()}_{file.filename}"
+
+    storage = get_storage()
+    storage.save(io.BytesIO(content), storage_key)
+
+    document = Document(
+        workspace_id=workspace_id,
+        filename=file.filename,
+        mime_type=file.content_type,
+        file_size=file_size,
+        storage_key=storage_key,
+        status="uploaded"
+    )
+
+    db.add(document)
+    db.commit()
+    db.refresh(document)
+
+    return document
+
 
 # Get all documents of user
 @router.get(
@@ -130,6 +195,11 @@ def delete_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found"
         )
+
+    # Delete the physical file first; if storage deletion fails we
+    # do not commit the DB row removal, keeping them in sync.
+    storage = get_storage()
+    storage.delete(document.storage_key)
 
     db.delete(document)
     db.commit()

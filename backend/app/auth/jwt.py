@@ -17,14 +17,11 @@ def create_access_token(
     to_encode = data.copy()
 
     if expires_delta:
-
         expire = datetime.now(timezone.utc) + expires_delta
-
     else:
-
-     expire = datetime.now(timezone.utc) + timedelta(
-         minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
-     )
+        expire = datetime.now(timezone.utc) + timedelta(
+            minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
+        )
     to_encode.update(
         {
             "exp": expire
