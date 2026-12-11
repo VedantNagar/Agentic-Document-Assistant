@@ -20,6 +20,19 @@ class Settings(BaseSettings):
     S3_REGION: str | None = None
 
     MAX_DOCUMENT_SIZE_MB: int = 50
+
+    # Path to Poppler's bin/ directory (needed by pdf2image on Windows).
+    # Leave unset on Linux/Mac where Poppler is on the system PATH.
+    POPPLER_PATH: str | None = None
+
+    # Path to the Tesseract executable.
+    # Leave unset if tesseract is on the system PATH.
+    TESSERACT_CMD: str | None = None
+
+    # Minimum characters extracted from a page via the text layer before
+    # we consider it "real" text. Below this we fall back to OCR.
+    OCR_FALLBACK_THRESHOLD: int = 50
+
     class Config:
         env_file = ".env"
 
