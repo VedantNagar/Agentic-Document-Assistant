@@ -1,5 +1,5 @@
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
@@ -7,13 +7,14 @@ from app.config import settings
 from app.database.connection import get_db
 from app.database.models.user import User
 
-# Tells FastAPI where clients send their token.
-# This also makes the Authorize button appear in Swagger UI.
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+# HTTPBearer makes Swagger show a plain "Value" field where you paste
+# the token. Swagger automatically adds the "Bearer " prefix when sending
+# the Authorization header — you just paste the raw token.
+http_bearer = HTTPBearer()
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    credentials: HTTPAuthorizationCredentials = Depends(http_bearer),
     db: Session = Depends(get_db)
 ) -> User:
 
@@ -24,15 +25,13 @@ def get_current_user(
     )
 
     try:
-        # Decode and verify the JWT signature + expiry.
-        # If the token is tampered with or expired, JWTError is raised.
+        # credentials.credentials is the raw token (without "Bearer " prefix)
         payload = jwt.decode(
-            token,
+            credentials.credentials,
             settings.SECRET_KEY,
             algorithms=[settings.ALGORITHM]
         )
 
-        # Extract the user id we encoded as sub during login
         user_id: str = payload.get("sub")
 
         if user_id is None:
@@ -41,7 +40,6 @@ def get_current_user(
     except JWTError:
         raise credentials_exception
 
-    # Fetch the actual user row — confirms the user still exists in the DB
     user = db.query(User).filter(User.id == int(user_id)).first()
 
     if user is None:

@@ -19,6 +19,9 @@ build/
 # Database
 *.sqlite3
 
+# Uploaded files (runtime data, not code)
+backend/storage/
+
 # Logs
 *.log
 
