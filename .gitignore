@@ -19,8 +19,9 @@ build/
 # Database
 *.sqlite3
 
-# Uploaded files (runtime data, not code)
+# Uploaded files and vector store (runtime data, not code)
 backend/storage/
+backend/chroma/
 
 # Logs
 *.log

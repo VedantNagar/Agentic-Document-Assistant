@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     # of the next one. Prevents context loss at chunk boundaries.
     CHUNK_OVERLAP: int = 200
 
+    # HuggingFace model id for the embedding model.
+    # bge-small is 384-dim, ~130MB, runs well on CPU.
+    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
+
+    # Number of chunks to encode in a single forward pass.
+    # Larger = faster but more RAM. 32 is safe for 16GB.
+    EMBEDDING_BATCH_SIZE: int = 32
+
     class Config:
         env_file = ".env"
 

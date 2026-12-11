@@ -1,0 +1,171 @@
+import logging
+
+import chromadb
+from chromadb.config import Settings as ChromaSettings
+
+from app.config import settings
+from app.core.documents.chunker import Chunk
+
+logger = logging.getLogger(__name__)
+
+# ChromaDB persists its data here — keep it out of the storage/ folder
+# so document files and vector data stay separate.
+CHROMA_PATH = "chroma"
+
+# One global collection for all documents across all workspaces.
+# We filter by workspace_id or document_id at query time using metadata.
+COLLECTION_NAME = "documents"
+
+
+class VectorStore:
+    """
+    Wrapper around a persistent ChromaDB collection.
+
+    Documents from all workspaces live in one collection.
+    Metadata fields (workspace_id, document_id, page_number, chunk_index)
+    allow filtered queries so each user only searches their own documents.
+    """
+
+    def __init__(self):
+        self._client = chromadb.PersistentClient(
+            path=CHROMA_PATH,
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
+        self._collection = self._client.get_or_create_collection(
+            name=COLLECTION_NAME,
+            # cosine distance pairs naturally with normalised bge embeddings
+            metadata={"hnsw:space": "cosine"},
+        )
+        logger.info(
+            f"VectorStore ready — collection '{COLLECTION_NAME}' "
+            f"has {self._collection.count()} vectors"
+        )
+
+    def upsert(
+        self,
+        chunks: list[Chunk],
+        embeddings: list[list[float]],
+        document_id: int,
+        workspace_id: int,
+    ) -> None:
+        """
+        Store chunk texts + their vectors in ChromaDB.
+
+        Uses upsert so re-processing a document replaces existing vectors
+        instead of creating duplicates.
+        Each vector gets a deterministic id — workspace:document:chunk_index —
+        so the same chunk always maps to the same slot.
+        """
+
+        if not chunks:
+            return
+
+        ids = [
+            f"ws{workspace_id}:doc{document_id}:chunk{c.chunk_index}"
+            for c in chunks
+        ]
+
+        metadatas = [
+            {
+                "workspace_id": workspace_id,
+                "document_id": document_id,
+                "page_number": c.page_number,
+                "chunk_index": c.chunk_index,
+            }
+            for c in chunks
+        ]
+
+        documents = [c.text for c in chunks]
+
+        self._collection.upsert(
+            ids=ids,
+            embeddings=embeddings,
+            documents=documents,
+            metadatas=metadatas,
+        )
+
+        logger.info(
+            f"Upserted {len(chunks)} vectors for "
+            f"document_id={document_id} workspace_id={workspace_id}"
+        )
+
+    def query(
+        self,
+        query_embedding: list[float],
+        workspace_id: int,
+        n_results: int = 5,
+        document_id: int | None = None,
+    ) -> list[dict]:
+        """
+        Find the n_results most similar chunks to the query vector.
+
+        Always filters by workspace_id so users can't see each other's data.
+        Optionally narrow further to a single document.
+
+        Returns a list of dicts with keys: text, page_number, document_id,
+        chunk_index, distance.
+        """
+
+        where: dict = {"workspace_id": workspace_id}
+        if document_id is not None:
+            where = {
+                "$and": [
+                    {"workspace_id": workspace_id},
+                    {"document_id": document_id},
+                ]
+            }
+
+        results = self._collection.query(
+            query_embeddings=[query_embedding],
+            n_results=n_results,
+            where=where,
+            include=["documents", "metadatas", "distances"],
+        )
+
+        # Flatten ChromaDB's nested list format into a simple list of dicts
+        output = []
+        for text, meta, dist in zip(
+            results["documents"][0],
+            results["metadatas"][0],
+            results["distances"][0],
+        ):
+            output.append({
+                "text": text,
+                "page_number": meta["page_number"],
+                "document_id": meta["document_id"],
+                "chunk_index": meta["chunk_index"],
+                "distance": dist,
+            })
+
+        return output
+
+    def delete_document(self, document_id: int, workspace_id: int) -> None:
+        """Remove all vectors that belong to a specific document."""
+
+        self._collection.delete(
+            where={
+                "$and": [
+                    {"workspace_id": workspace_id},
+                    {"document_id": document_id},
+                ]
+            }
+        )
+
+        logger.info(
+            f"Deleted vectors for document_id={document_id} "
+            f"workspace_id={workspace_id}"
+        )
+
+
+_store: VectorStore | None = None
+
+
+def get_vector_store() -> VectorStore:
+    """Return the shared VectorStore instance, creating it on first call."""
+
+    global _store
+
+    if _store is None:
+        _store = VectorStore()
+
+    return _store
