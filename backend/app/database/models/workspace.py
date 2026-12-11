@@ -32,7 +32,13 @@ class Workspace(Base):
     )
 
     documents = relationship(
-    "Document",
-    back_populates="workspace",
-    cascade="all, delete-orphan"
+        "Document",
+        back_populates="workspace",
+        cascade="all, delete-orphan"
+    )
+
+    chats = relationship(
+        "Chat",
+        back_populates="workspace",
+        cascade="all, delete-orphan"
     )

@@ -49,6 +49,17 @@ class Settings(BaseSettings):
     # Larger = faster but more RAM. 32 is safe for 16GB.
     EMBEDDING_BATCH_SIZE: int = 32
 
+    # Ollama server URL and model to use for chat completions.
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "qwen2.5:1.5b"
+
+    # How many chunks to pull from ChromaDB per query.
+    RAG_TOP_K: int = 5
+
+    # How many past messages to include in the LLM conversation history.
+    # Keeps the prompt from growing unbounded in long chats.
+    CHAT_HISTORY_LIMIT: int = 10
+
     class Config:
         env_file = ".env"
         # Silently ignore env vars that don't map to a Settings field
