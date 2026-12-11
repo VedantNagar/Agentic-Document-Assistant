@@ -51,5 +51,8 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+        # Silently ignore env vars that don't map to a Settings field
+        # (e.g. HF_HUB_DISABLE_SYMLINKS_WARNING, PATH, etc.)
+        extra = "ignore"
 
 settings = Settings()

@@ -1,10 +1,11 @@
 import io
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
+from app.core.documents.processor import process_document
 from app.core.documents.validation import validate_document
 from app.core.storage.factory import get_storage
 from app.database.connection import get_db
@@ -29,6 +30,7 @@ router = APIRouter(
 async def upload_document(
     workspace_id: int,
     file: UploadFile = File(...),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -75,6 +77,10 @@ async def upload_document(
     db.add(document)
     db.commit()
     db.refresh(document)
+
+    # Fire and forget — returns 201 immediately while processing runs in background.
+    # The client can poll GET /{document_id} and watch status: uploaded → processing → ready.
+    background_tasks.add_task(process_document, document.id)
 
     return document
 
