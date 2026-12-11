@@ -33,6 +33,14 @@ class Settings(BaseSettings):
     # we consider it "real" text. Below this we fall back to OCR.
     OCR_FALLBACK_THRESHOLD: int = 50
 
+    # Maximum characters per chunk. Chosen to stay well within
+    # bge-small-en-v1.5's 512-token limit (~2000 chars ≈ 400 tokens).
+    CHUNK_SIZE: int = 1000
+
+    # How many characters of the previous chunk to repeat at the start
+    # of the next one. Prevents context loss at chunk boundaries.
+    CHUNK_OVERLAP: int = 200
+
     class Config:
         env_file = ".env"
 
