@@ -1,4 +1,9 @@
 alembic==1.18.5
+pdf2image==1.17.1
+pdfminer.six==20260107
+pdfplumber==0.11.10
+Pillow==12.3.0
+pytesseract==0.3.13
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.14.2
