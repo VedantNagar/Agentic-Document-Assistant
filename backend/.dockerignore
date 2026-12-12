@@ -1,0 +1,14 @@
+# Never send these into the Docker build context
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# Data directories — these are mounted as Docker volumes at runtime, not baked in
+storage/
+chroma/
+
+# Dev/test artifacts
+.pytest_cache/
+*.egg-info/

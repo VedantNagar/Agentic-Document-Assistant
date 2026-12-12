@@ -1,0 +1,74 @@
+services:
+
+  # ── PostgreSQL ───────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15                  # Official Postgres image, no build needed
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: agenticai
+    volumes:
+      # Named volume: data persists across container restarts.
+      # Without this, the database is wiped every time the container restarts.
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Backend shouldn't start until Postgres is actually ready to accept connections.
+      # pg_isready exits 0 when Postgres is up, non-zero otherwise.
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Ollama (LLM server) ───────────────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama               # Official Ollama image
+    volumes:
+      # Models are large (~1GB). Store them in a volume so they survive restarts
+      # and don't need to be re-downloaded each time.
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"                  # Expose so you can also run: ollama pull ... locally
+
+  # ── FastAPI backend ───────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend              # Docker uses backend/ as the build context
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"                   # host_port:container_port
+    depends_on:
+      postgres:
+        condition: service_healthy    # Wait for Postgres healthcheck to pass
+      ollama:
+        condition: service_started    # Ollama has no healthcheck, just wait for start
+    environment:
+      # These override .env values inside the container.
+      # Note: hostname is the service name "postgres", not "localhost" —
+      # Docker Compose DNS resolves service names within the shared network.
+      DATABASE_URL: postgresql://postgres:password@postgres:5432/agenticai
+      SECRET_KEY: change-this-in-production
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 300
+      STORAGE_BACKEND: local
+      STORAGE_PATH: /app/storage
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen2.5:1.5b
+      RAG_TOP_K: 5
+      CHAT_HISTORY_LIMIT: 10
+      # Linux paths — no need for Windows-style paths like C:\Program Files\...
+      TESSERACT_CMD: ""
+      POPPLER_PATH: ""
+    volumes:
+      # Persist uploaded files and ChromaDB embeddings outside the container.
+      # If the container is recreated, your documents and vectors survive.
+      - backend_storage:/app/storage
+      - backend_chroma:/app/chroma
+
+# ── Named volumes ─────────────────────────────────────────────────────────────
+# Docker manages these on the host. You don't need to know where they live —
+# Docker handles it. Use "docker volume ls" to see them.
+volumes:
+  postgres_data:
+  ollama_data:
+  backend_storage:
+  backend_chroma:
