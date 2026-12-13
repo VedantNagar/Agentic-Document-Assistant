@@ -49,6 +49,25 @@ class Settings(BaseSettings):
     # Larger = faster but more RAM. 32 is safe for 16GB.
     EMBEDDING_BATCH_SIZE: int = 32
 
+    # Order in which providers are tried; the first one that answers wins.
+    # A cloud provider without an API key is skipped, so with no keys set
+    # the app behaves exactly as before (Ollama only).
+    LLM_PROVIDERS: str = "groq,openrouter,ollama"
+
+    # Groq free tier. Limits are per model, so listing several models
+    # multiplies the daily free capacity. Llama models are no longer free there.
+    GROQ_API_KEY: str | None = None
+    GROQ_MODELS: str = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
+
+    # OpenRouter: use only ":free" model ids. Empty means OpenRouter is skipped.
+    OPENROUTER_API_KEY: str | None = None
+    OPENROUTER_MODELS: str = ""
+
+    # Cloud models answer in seconds; a slow one should not block the fallback.
+    CLOUD_LLM_TIMEOUT: int = 60
+    # How long to skip a model after a 429 when it sends no Retry-After header.
+    LLM_COOLDOWN_SECONDS: int = 60
+
     # Ollama server URL and model to use for chat completions.
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:1.5b"

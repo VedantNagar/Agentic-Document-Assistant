@@ -1,4 +1,19 @@
+"""
+LLM client with an automatic fallback chain across free providers.
+
+Every provider here (Groq, OpenRouter, Ollama) speaks the OpenAI chat
+completions format, so one request function serves all of them; only the
+base URL, API key and model name differ.
+
+Free tiers have small per-model limits, so a single model will run out on
+a busy day. Instead of failing, we walk an ordered list of (provider, model)
+pairs and return the first answer we get. Ollama sits last because it is
+slow on CPU but private and unlimited.
+"""
+
 import logging
+import time
+from dataclasses import dataclass
 
 import httpx
 
@@ -6,42 +21,124 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Ollama's /api/chat endpoint accepts a messages array in the same format
-# as OpenAI — role + content pairs. This makes it easy to swap to Groq or
-# OpenAI later: change the URL and add an Authorization header, nothing else.
-CHAT_ENDPOINT = f"{settings.OLLAMA_BASE_URL}/api/chat"
+
+class LLMUnavailableError(Exception):
+    """Raised when every model in the fallback chain failed."""
+
+
+@dataclass(frozen=True)
+class Target:
+    provider: str
+    base_url: str
+    api_key: str | None
+    model: str
+    timeout: float
+
+    @property
+    def name(self) -> str:
+        return f"{self.provider}:{self.model}"
+
+
+def _split(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _provider_targets(provider: str) -> list[Target]:
+    """Expand one provider name into its models. A provider without a key is skipped."""
+    if provider == "groq":
+        if not settings.GROQ_API_KEY:
+            return []
+        return [
+            Target("groq", "https://api.groq.com/openai/v1", settings.GROQ_API_KEY, m, settings.CLOUD_LLM_TIMEOUT)
+            for m in _split(settings.GROQ_MODELS)
+        ]
+    if provider == "openrouter":
+        if not settings.OPENROUTER_API_KEY:
+            return []
+        return [
+            Target("openrouter", "https://openrouter.ai/api/v1", settings.OPENROUTER_API_KEY, m, settings.CLOUD_LLM_TIMEOUT)
+            for m in _split(settings.OPENROUTER_MODELS)
+        ]
+    if provider == "ollama":
+        # Ollama exposes the same OpenAI-style endpoint under /v1 and needs no key.
+        return [
+            Target("ollama", f"{settings.OLLAMA_BASE_URL}/v1", None, settings.OLLAMA_MODEL, settings.OLLAMA_TIMEOUT)
+        ]
+    logger.warning(f"Unknown LLM provider '{provider}' in LLM_PROVIDERS, ignoring it")
+    return []
+
+
+def _targets() -> list[Target]:
+    targets: list[Target] = []
+    for provider in _split(settings.LLM_PROVIDERS):
+        targets.extend(_provider_targets(provider.lower()))
+    return targets
+
+
+# model name -> time.monotonic() until which we skip it.
+# After a 429 there is no point retrying the same model for a while; skipping it
+# saves a wasted round trip on every question. In-memory is enough for one worker.
+_cooldown_until: dict[str, float] = {}
+
+
+def _cooldown_seconds(response: httpx.Response) -> float:
+    retry_after = response.headers.get("retry-after")
+    try:
+        return max(float(retry_after), 1.0) if retry_after else settings.LLM_COOLDOWN_SECONDS
+    except ValueError:
+        return settings.LLM_COOLDOWN_SECONDS
+
+
+def _call(target: Target, messages: list[dict]) -> str:
+    headers = {"Authorization": f"Bearer {target.api_key}"} if target.api_key else {}
+    payload = {"model": target.model, "messages": messages, "stream": False}
+
+    response = httpx.post(
+        f"{target.base_url}/chat/completions",
+        json=payload,
+        headers=headers,
+        timeout=target.timeout,
+    )
+    if response.status_code == 429:
+        _cooldown_until[target.name] = time.monotonic() + _cooldown_seconds(response)
+    response.raise_for_status()
+
+    content = response.json()["choices"][0]["message"].get("content")
+    if not content or not content.strip():
+        # Reasoning models occasionally return only their hidden reasoning.
+        raise ValueError("empty answer")
+    return content
 
 
 def chat(messages: list[dict]) -> str:
     """
-    Send a list of messages to Ollama and return the assistant's reply.
+    Send the conversation to the first model in the chain that answers.
 
-    messages format:
-        [
-            {"role": "system",    "content": "..."},
-            {"role": "user",      "content": "..."},
-            {"role": "assistant", "content": "..."},  # history
-            {"role": "user",      "content": "..."},  # current question
-        ]
-
-    stream=False means we wait for the full response before returning.
-    For a web app this is fine — the HTTP response itself is fast once
-    the model finishes generating. Streaming can be added later.
+    messages format (OpenAI style):
+        [{"role": "system" | "user" | "assistant", "content": "..."}, ...]
     """
+    targets = _targets()
+    if not targets:
+        raise LLMUnavailableError("No LLM configured. Set LLM_PROVIDERS and the matching API keys.")
 
-    payload = {
-        "model": settings.OLLAMA_MODEL,
-        "messages": messages,
-        "stream": False,
-    }
+    for target in targets:
+        if _cooldown_until.get(target.name, 0) > time.monotonic():
+            logger.info(f"Skipping {target.name}: rate-limited, cooling down")
+            continue
 
-    logger.info(f"Calling Ollama model={settings.OLLAMA_MODEL} messages={len(messages)}")
+        logger.info(f"Calling {target.name} messages={len(messages)}")
+        start = time.monotonic()
+        try:
+            reply = _call(target, messages)
+        except httpx.HTTPStatusError as exc:
+            # Log only the status and a short body: the body never contains our key.
+            logger.warning(f"{target.name} failed: HTTP {exc.response.status_code} {exc.response.text[:200]}")
+            continue
+        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            logger.warning(f"{target.name} failed: {type(exc).__name__}: {exc}")
+            continue
 
-    response = httpx.post(CHAT_ENDPOINT, json=payload, timeout=settings.OLLAMA_TIMEOUT)
-    response.raise_for_status()
+        logger.info(f"{target.name} replied ({len(reply)} chars) in {time.monotonic() - start:.1f}s")
+        return reply
 
-    reply = response.json()["message"]["content"]
-
-    logger.info(f"Ollama replied ({len(reply)} chars)")
-
-    return reply
+    raise LLMUnavailableError("All configured language models failed or are rate-limited.")
