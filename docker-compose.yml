@@ -63,6 +63,8 @@ services:
       # If the container is recreated, your documents and vectors survive.
       - backend_storage:/app/storage
       - backend_chroma:/app/chroma
+      # Embedding model (~130MB) is downloaded on first use; keep it across rebuilds.
+      - hf_cache:/root/.cache/huggingface
 
 # ── Named volumes ─────────────────────────────────────────────────────────────
 # Docker manages these on the host. You don't need to know where they live —
@@ -72,3 +74,4 @@ volumes:
   ollama_data:
   backend_storage:
   backend_chroma:
+  hf_cache:
