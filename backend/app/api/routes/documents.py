@@ -8,6 +8,7 @@ from app.auth.dependencies import get_current_user
 from app.core.documents.processor import process_document
 from app.core.documents.validation import validate_document
 from app.core.storage.factory import get_storage
+from app.core.vectorstore.store import get_vector_store
 from app.database.connection import get_db
 from app.database.models.document import Document
 from app.database.models.workspace import Workspace
@@ -206,6 +207,9 @@ def delete_document(
     # do not commit the DB row removal, keeping them in sync.
     storage = get_storage()
     storage.delete(document.storage_key)
+
+    # Without this, the deleted document's chunks keep appearing in chat answers.
+    get_vector_store().delete_document(document_id=document.id, workspace_id=workspace_id)
 
     db.delete(document)
     db.commit()
