@@ -37,8 +37,7 @@ def chat(messages: list[dict]) -> str:
 
     logger.info(f"Calling Ollama model={settings.OLLAMA_MODEL} messages={len(messages)}")
 
-    # Generous timeout — a 1.5B model on CPU takes ~10-30s for a full answer.
-    response = httpx.post(CHAT_ENDPOINT, json=payload, timeout=120.0)
+    response = httpx.post(CHAT_ENDPOINT, json=payload, timeout=settings.OLLAMA_TIMEOUT)
     response.raise_for_status()
 
     reply = response.json()["message"]["content"]

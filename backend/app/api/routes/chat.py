@@ -1,3 +1,4 @@
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -173,7 +174,21 @@ def send_message(
             context_chunks=chunks,
             history=history,
         )
-        answer = llm_chat(messages)
+        try:
+            answer = llm_chat(messages)
+        except httpx.HTTPError as exc:
+            # Drop the unanswered question so the chat history stays consistent.
+            db.delete(user_message)
+            db.commit()
+            if isinstance(exc, httpx.TimeoutException):
+                raise HTTPException(
+                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail="The language model took too long to answer. Please try again.",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="The language model is unavailable. Check that the LLM service is running.",
+            )
 
         # 5. Format sources for the response (deduplicated by page).
         seen = set()

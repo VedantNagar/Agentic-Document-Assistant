@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     # Ollama server URL and model to use for chat completions.
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:1.5b"
+    # CPU-only machines (and Docker on Windows) can generate as slowly as ~2 tokens/s.
+    OLLAMA_TIMEOUT: int = 300
 
     # How many chunks to pull from ChromaDB per query.
     RAG_TOP_K: int = 5
