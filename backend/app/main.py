@@ -6,7 +6,8 @@ from fastapi import FastAPI
 # (e.g. which LLM answered) were silently dropped. This makes them visible.
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
 # httpx logs every request URL at INFO; that is noise next to our own messages.
-logging.getLogger("httpx").setLevel(logging.WARNING)
+for noisy in ("httpx", "httpx2"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
 
 from app.database.connection import Base, engine
 from app.database import models
