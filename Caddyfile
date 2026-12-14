@@ -1,0 +1,26 @@
+# Caddy is the only container reachable from the internet in production.
+# For the domain in DOMAIN it automatically gets a free HTTPS certificate
+# from Let's Encrypt, renews it before it expires, and redirects http:// to
+# https://. Everything is then passed on to the frontend's nginx.
+#
+# DOMAIN=localhost gives a locally-trusted test certificate instead.
+
+{$DOMAIN} {
+    encode gzip
+
+    reverse_proxy frontend:80
+
+    header {
+        # Browsers remember to use HTTPS for this site for a year, even if
+        # someone types http:// or follows an old link.
+        Strict-Transport-Security "max-age=31536000"
+        # Don't let other sites show this app inside a frame (clickjacking).
+        X-Frame-Options "DENY"
+        # Don't let the browser guess file types (stops a "PDF" running as a script).
+        X-Content-Type-Options "nosniff"
+        # Don't send our URLs (which contain workspace ids) to other sites.
+        Referrer-Policy "strict-origin-when-cross-origin"
+        # Remove the "Server: Caddy" banner; no need to advertise software.
+        -Server
+    }
+}

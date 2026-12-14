@@ -34,10 +34,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const register = useCallback(
-    async (name: string, email: string, password: string) => {
+    async (name: string, email: string, password: string, inviteCode?: string) => {
       await api<User>('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ name, email, password, invite_code: inviteCode }),
       })
       // Log straight in: making someone type the password twice is pointless.
       await login(email, password)

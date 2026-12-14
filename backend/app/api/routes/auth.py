@@ -1,6 +1,9 @@
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database.connection import get_db
 from app.database.models.user import User
 from app.database.schemas.user import UserCreate, UserResponse, LoginRequest, TokenResponse
@@ -15,6 +18,13 @@ router = APIRouter(
 )
 
 
+# Lets the register page show the invite code field only when it's needed.
+# Says whether a code is required, never what it is.
+@router.get("/config")
+def auth_config():
+    return {"invite_code_required": bool(settings.REGISTRATION_CODE)}
+
+
 @router.post(
     "/register",
     response_model=UserResponse,
@@ -24,6 +34,18 @@ def register_user(
     user: UserCreate,
     db: Session = Depends(get_db)
 ):
+    # Checked first: otherwise someone without a code could still learn
+    # which emails have accounts from the "already exists" answer below.
+    # compare_digest takes the same time whether the first or last character
+    # is wrong, so response timing can't be used to guess the code.
+    if settings.REGISTRATION_CODE and not secrets.compare_digest(
+        (user.invite_code or "").encode(), settings.REGISTRATION_CODE.encode()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid invite code is required to create an account."
+        )
+
     # Check if this email is already registered.
     # We do this BEFORE hashing or inserting anything.
     existing_user = db.query(User).filter(User.email == user.email).first()

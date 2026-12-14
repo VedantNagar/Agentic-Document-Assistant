@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router'
-import { ApiError } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { AuthCard, Field } from '../components/AuthForm'
 
@@ -14,8 +14,18 @@ export function RegisterPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [inviteCode, setInviteCode] = useState('')
+  const [inviteRequired, setInviteRequired] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+
+  // On a public server only invited people may register; ask whether this
+  // server wants a code so the field isn't shown when it's not needed.
+  useEffect(() => {
+    api<{ invite_code_required: boolean }>('/auth/config')
+      .then((c) => setInviteRequired(c.invite_code_required))
+      .catch(() => setInviteRequired(false)) // the backend still enforces it
+  }, [])
 
   if (user) return <Navigate to="/" replace />
 
@@ -33,7 +43,7 @@ export function RegisterPage() {
     setError(null)
     setSubmitting(true)
     try {
-      await register(name.trim(), email, password)
+      await register(name.trim(), email, password, inviteCode.trim() || undefined)
       navigate('/', { replace: true })
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -82,6 +92,16 @@ export function RegisterPage() {
         value={confirm}
         onChange={(e) => setConfirm(e.target.value)}
       />
+      {inviteRequired && (
+        <Field
+          label="Invite code"
+          autoComplete="off"
+          required
+          placeholder="Ask the person who invited you"
+          value={inviteCode}
+          onChange={(e) => setInviteCode(e.target.value)}
+        />
+      )}
     </AuthCard>
   )
 }

@@ -10,6 +10,14 @@ class Settings(BaseSettings):
     # Token expiry time in minutes
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 300
 
+    # "production" switches on the safety checks in main.py and hides /docs.
+    ENVIRONMENT: str = "development"
+
+    # When set, registering requires this code, so only people you give it to
+    # can create accounts. Empty = open registration (fine on your own machine,
+    # not on a public server).
+    REGISTRATION_CODE: str | None = None
+
     STORAGE_BACKEND: str = "local"
     STORAGE_PATH: str = "storage"
 

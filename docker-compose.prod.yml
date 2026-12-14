@@ -1,0 +1,73 @@
+# Production settings, layered on top of docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# (On the server, put COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+# in .env and plain "docker compose up -d" does the same.)
+#
+# Compose merges the two files: settings here add to or replace the ones in
+# docker-compose.yml. "!reset" removes a setting entirely, which is how the
+# development port mappings are taken away.
+#
+# ${VAR:?message} makes Compose refuse to start when VAR is missing from .env,
+# instead of silently running with an empty password.
+
+# Docker keeps container logs forever by default; on a small server disk that
+# eventually fills up. Keep at most 3 files of 10 MB per container.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    restart: unless-stopped           # come back after a crash or server reboot
+    logging: *logging
+    environment:
+      # Only used when the database volume is first created.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+  ollama:
+    restart: unless-stopped
+    logging: *logging
+    ports: !reset []                  # reachable by the backend only, not the internet
+
+  backend:
+    restart: unless-stopped
+    logging: *logging
+    ports: !reset []                  # only nginx may talk to it
+    environment:
+      ENVIRONMENT: production         # strict SECRET_KEY check, no /docs
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/agenticai
+      REGISTRATION_CODE: ${REGISTRATION_CODE:-}
+
+  frontend:
+    restart: unless-stopped
+    logging: *logging
+    ports: !reset []                  # reached through Caddy only
+
+  # ── Caddy: HTTPS in front of everything ────────────────────────────────────
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "80:80"                       # needed for Let's Encrypt and http->https redirect
+      - "443:443"                     # HTTPS
+      - "443:443/udp"                 # HTTP/3
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env, e.g. legal.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates live here. Losing them means requesting new ones, and
+      # Let's Encrypt limits how often you may do that.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+
+volumes:
+  caddy_data:
+  caddy_config:

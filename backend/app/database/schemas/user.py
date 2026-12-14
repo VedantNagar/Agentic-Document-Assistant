@@ -6,6 +6,8 @@ class UserCreate(BaseModel):
     email: EmailStr
     # Enforced here, not only in the browser: anyone can call the API directly.
     password: str = Field(min_length=8, max_length=128)
+    # Checked against REGISTRATION_CODE; never stored.
+    invite_code: str | None = Field(default=None, max_length=200)
     profile_image: str | None = None
 
 

@@ -10,7 +10,7 @@ export interface AuthState {
   // logged-in user would flash the login page before /auth/me answers.
   loading: boolean
   login: (email: string, password: string) => Promise<void>
-  register: (name: string, email: string, password: string) => Promise<void>
+  register: (name: string, email: string, password: string, inviteCode?: string) => Promise<void>
   logout: () => void
 }
 
