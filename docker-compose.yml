@@ -72,6 +72,25 @@ services:
       - backend_chroma:/app/chroma
       # Embedding model (~130MB) is downloaded on first use; keep it across rebuilds.
       - hf_cache:/root/.cache/huggingface
+    healthcheck:
+      # "Started" only means the process launched; loading torch and chromadb
+      # takes ~20 s more. This asks the API itself. The slim image has no
+      # curl, so Python's standard library makes the request.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s               # failures during startup don't count
+
+  # ── React frontend (nginx) ───────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend             # multi-stage: Node builds, nginx serves
+    ports:
+      - "3000:80"                     # open http://localhost:3000
+    depends_on:
+      backend:
+        condition: service_healthy    # don't serve a page whose API isn't up yet
 
 # ── Named volumes ─────────────────────────────────────────────────────────────
 # Docker manages these on the host. You don't need to know where they live —

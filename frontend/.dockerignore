@@ -1,0 +1,8 @@
+# Installed inside the image by "npm ci"; copying the Windows copy would be
+# slow (hundreds of MB) and could contain Windows-only binaries.
+node_modules/
+# Rebuilt inside the image.
+dist/
+.env
+.env.*
+*.log
