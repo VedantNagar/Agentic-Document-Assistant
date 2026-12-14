@@ -1,4 +1,12 @@
+import logging
+
 from fastapi import FastAPI
+
+# Uvicorn only configures its own loggers, so our logger.info() calls
+# (e.g. which LLM answered) were silently dropped. This makes them visible.
+logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
+# httpx logs every request URL at INFO; that is noise next to our own messages.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 from app.database.connection import Base, engine
 from app.database import models
