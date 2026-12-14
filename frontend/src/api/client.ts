@@ -14,7 +14,12 @@ export const tokenStore = {
   clear: () => localStorage.removeItem(TOKEN_KEY),
 }
 
-// Carries the HTTP status so pages can react differently, e.g. 401 → go to login.
+// Fired when the backend rejects our token (expired or invalid). The auth
+// context listens for it and sends the user to the login page, so no page
+// has to handle expiry itself.
+export const UNAUTHORIZED_EVENT = 'auth:unauthorized'
+
+// Carries the HTTP status so pages can react differently, e.g. 409 → "email taken".
 export class ApiError extends Error {
   status: number
 
@@ -22,6 +27,19 @@ export class ApiError extends Error {
     super(message)
     this.status = status
   }
+}
+
+// FastAPI returns "detail" as a string for errors we raise ourselves, and as a
+// list of {loc, msg} objects for validation errors (422), e.g. a bad email.
+function readableDetail(detail: unknown): string | null {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { loc?: unknown[]; msg?: string }
+    const field = first.loc?.[first.loc.length - 1]
+    const msg = (first.msg ?? '').replace(/^Value error, /, '')
+    return field ? `${field}: ${msg}` : msg
+  }
+  return null
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -36,11 +54,14 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const response = await fetch(`${BASE_URL}/api${path}`, { ...options, headers })
 
   if (!response.ok) {
-    // FastAPI puts the human-readable reason in "detail".
+    if (response.status === 401 && token) {
+      tokenStore.clear()
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    }
+
     let message = `Request failed (${response.status})`
     try {
-      const body = await response.json()
-      if (typeof body.detail === 'string') message = body.detail
+      message = readableDetail((await response.json()).detail) ?? message
     } catch {
       // Body was not JSON; keep the generic message.
     }

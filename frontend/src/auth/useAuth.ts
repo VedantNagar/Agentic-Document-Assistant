@@ -1,0 +1,25 @@
+import { createContext, useContext } from 'react'
+import type { User } from '../api/types'
+
+// Kept apart from AuthProvider: Vite's fast refresh (instant updates on save)
+// only works for files that export nothing but components.
+
+export interface AuthState {
+  user: User | null
+  // True only while we check a saved token on page load. Without it, a
+  // logged-in user would flash the login page before /auth/me answers.
+  loading: boolean
+  login: (email: string, password: string) => Promise<void>
+  register: (name: string, email: string, password: string) => Promise<void>
+  logout: () => void
+}
+
+// "Context" lets any component read the logged-in user without passing it
+// down through every level of props.
+export const AuthContext = createContext<AuthState | null>(null)
+
+export function useAuth(): AuthState {
+  const ctx = useContext(AuthContext)
+  if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>')
+  return ctx
+}
