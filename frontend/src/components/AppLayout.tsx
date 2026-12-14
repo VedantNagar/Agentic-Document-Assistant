@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { LogOut } from 'lucide-react'
 import { Link } from 'react-router'
 import { useAuth } from '../auth/useAuth'
-import { initials } from '../lib/format'
+import { Avatar } from './Avatar'
 import { Brand } from './Brand'
 import { ThemeToggle } from './ThemeToggle'
 import { focusRing } from './styles'
@@ -22,15 +22,16 @@ export function AppLayout({ children, wide = false }: { children: ReactNode; wid
           </Link>
           <div className="flex items-center gap-3">
             <ThemeToggle />
-            <div className="hidden items-center gap-2 sm:flex">
-              <span
-                aria-hidden
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-text"
-              >
-                {user ? initials(user.name) : ''}
-              </span>
-              <span className="max-w-40 truncate text-sm text-muted">{user?.name}</span>
-            </div>
+            {/* The avatar and name open the account page, as on most sites. */}
+            <Link
+              to="/account"
+              aria-label="Your account"
+              title="Your account"
+              className={`flex items-center gap-2 rounded-full py-0.5 pr-0.5 hover:bg-surface-2 sm:pr-3 ${focusRing}`}
+            >
+              <Avatar user={user} />
+              <span className="hidden max-w-40 truncate text-sm text-muted sm:inline">{user?.name}</span>
+            </Link>
             <button
               onClick={logout}
               aria-label="Log out"

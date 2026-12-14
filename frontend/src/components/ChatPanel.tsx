@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
 import { api } from '../api/client'
 import type { Chat, Message, Source } from '../api/types'
+import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate } from '../lib/format'
 import { focusRing } from './styles'
 import { Button, ErrorMessage } from './ui'
@@ -469,8 +470,9 @@ function Sources({ sources }: { sources: Source[] }) {
         ))}
       </div>
       {open !== null && (
-        <blockquote className="mt-2 whitespace-pre-wrap rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-3 text-sm leading-relaxed text-muted">
-          {sources[open].excerpt ?? 'The passage text is not available for answers saved before sources showed excerpts.'}
+        <blockquote className="mt-2 whitespace-pre-line rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-3 text-sm leading-relaxed text-muted">
+          {/* Scanned PDFs give messy text; cleanExcerpt makes it readable. */}
+          {cleanExcerpt(sources[open].excerpt ?? '') || 'The passage text is no longer available (the document may have been deleted).'}
         </blockquote>
       )}
     </div>

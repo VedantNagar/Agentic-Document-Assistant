@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
+import { AccountPage } from './pages/AccountPage'
 import { AuthProvider } from './auth/AuthContext'
 import { RequireAuth } from './auth/RequireAuth'
 import { LoginPage } from './pages/LoginPage'
@@ -19,6 +20,7 @@ function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/" element={privatePage(<WorkspacesPage />)} />
           <Route path="/workspaces/:workspaceId" element={privatePage(<WorkspacePage />)} />
+          <Route path="/account" element={privatePage(<AccountPage />)} />
           {/* Unknown URLs go home (which redirects to login if needed). */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

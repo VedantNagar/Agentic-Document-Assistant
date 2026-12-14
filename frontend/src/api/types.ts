@@ -6,7 +6,9 @@ export interface User {
   id: number
   name: string
   email: string
+  // A small image as a data: URL, or null for the initials avatar.
   profile_image: string | null
+  created_at: string
 }
 
 export interface Workspace {

@@ -30,6 +30,16 @@ class LocalStorage(StorageService):
         if file_path.exists():
             file_path.unlink()
 
+        # Remove the workspace folder once its last file is gone, so deleted
+        # workspaces and accounts don't leave empty folders behind forever.
+        # rmdir only removes an empty folder; the base folder itself is kept.
+        parent = file_path.parent
+        if parent != self.base_path.resolve():
+            try:
+                parent.rmdir()
+            except OSError:
+                pass  # still has files (or is already gone): leave it
+
     def exists(self, storage_key: str) -> bool:
         return self._get_path(storage_key).exists()
 

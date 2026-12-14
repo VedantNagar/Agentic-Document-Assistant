@@ -23,6 +23,20 @@ router = APIRouter(
 )
 
 
+def purge_workspace_files(workspace: Workspace) -> None:
+    """Remove a workspace's PDF files and vectors before its row is deleted.
+
+    The database cascade removes document and chat rows, but not the PDF
+    files or their vectors, which live outside Postgres. Without this, a
+    deleted workspace's files would pile up on disk forever. Also used when
+    a whole account is deleted.
+    """
+    storage = get_storage()
+    for document in workspace.documents:
+        storage.delete(document.storage_key)
+    get_vector_store().delete_workspace(workspace_id=workspace.id)
+
+
 def _attach_counts(db: Session, workspaces: list[Workspace]) -> None:
     """
     Add document_count and chat_count to each workspace for the list page.
@@ -182,14 +196,7 @@ def delete_workspace(
             detail="Workspace not found"
         )
 
-    # The database cascade removes document and chat rows, but not the PDF
-    # files or their vectors, which live outside Postgres. Without this, a
-    # deleted workspace's files would pile up on disk forever.
-    storage = get_storage()
-    for document in workspace.documents:
-        storage.delete(document.storage_key)
-    get_vector_store().delete_workspace(workspace_id=workspace.id)
-
+    purge_workspace_files(workspace)
     db.delete(workspace)
     db.commit()
 

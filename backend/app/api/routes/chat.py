@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -18,7 +20,10 @@ from app.database.schemas.chat import (
 from app.core.rag.retriever import retrieve
 from app.core.rag.prompt import build_messages
 from app.core.llm.client import LLMUnavailableError, chat as llm_chat
+from app.core.vectorstore.store import get_vector_store
 
+
+logger = logging.getLogger(__name__)
 
 # Enough of a chunk to recognise the passage, without bloating every saved message.
 EXCERPT_CHARS = 500
@@ -108,7 +113,36 @@ def get_messages(
     if not chat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
 
-    return chat.messages
+    return _with_source_details(workspace_id, chat.messages, db)
+
+
+def _with_source_details(workspace_id: int, messages: list[Message], db: Session) -> list[MessageResponse]:
+    """
+    Answers saved before sources carried a filename and excerpt show only
+    "Document 1 · p. 44" with no passage. Fill both in when reading, from
+    the documents table and the vector store, so old chats are checkable too.
+    Nothing is written back; the stored messages stay as they were.
+    """
+    responses = [MessageResponse.model_validate(m) for m in messages]
+    incomplete = [s for r in responses for s in (r.sources or []) if s.filename is None or s.excerpt is None]
+    if not incomplete:
+        return responses
+
+    doc_ids = {s.document_id for s in incomplete}
+    names = dict(db.query(Document.id, Document.filename).filter(Document.id.in_(doc_ids)).all())
+    try:
+        texts = get_vector_store().get_texts(workspace_id, list({(s.document_id, s.chunk_index) for s in incomplete}))
+    except Exception:
+        # The chat still opens; those sources just stay without a passage.
+        logger.exception("Could not load source excerpts for workspace %s", workspace_id)
+        texts = {}
+
+    for source in incomplete:
+        if source.filename is None:
+            source.filename = names.get(source.document_id)
+        if source.excerpt is None and (source.document_id, source.chunk_index) in texts:
+            source.excerpt = texts[(source.document_id, source.chunk_index)][:EXCERPT_CHARS]
+    return responses
 
 
 @router.post("/{chat_id}/messages", response_model=MessageResponse)

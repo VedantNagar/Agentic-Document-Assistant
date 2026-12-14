@@ -1,5 +1,5 @@
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
-import { AlertCircle, Loader2 } from 'lucide-react'
+import { forwardRef, useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { focusRing, inputClass } from './styles'
 
 // Small set of shared building blocks, so every screen's buttons, inputs and
@@ -44,12 +44,22 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
 })
 
 export function Field({ label, hint, ...input }: { label: string; hint?: string } & InputHTMLAttributes<HTMLInputElement>) {
+  // The hint is linked with aria-describedby rather than placed inside the
+  // label, so a screen reader announces the field as "Current password",
+  // then the hint, instead of one long run-on name.
+  const hintId = useId()
   return (
-    <label className="block">
-      <span className="text-sm font-medium text-fg">{label}</span>
-      <Input {...input} className="mt-1.5" />
-      {hint && <span className="mt-1 block text-xs text-subtle">{hint}</span>}
-    </label>
+    <div>
+      <label className="block">
+        <span className="text-sm font-medium text-fg">{label}</span>
+        <Input {...input} aria-describedby={hint ? hintId : undefined} className="mt-1.5" />
+      </label>
+      {hint && (
+        <span id={hintId} className="mt-1 block text-xs text-subtle">
+          {hint}
+        </span>
+      )}
+    </div>
   )
 }
 
@@ -57,6 +67,15 @@ export function ErrorMessage({ children, className = '' }: { children: ReactNode
   return (
     <p role="alert" className={`flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger-text ${className}`}>
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+      <span>{children}</span>
+    </p>
+  )
+}
+
+export function SuccessMessage({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return (
+    <p role="status" className={`flex items-start gap-2 rounded-lg bg-success-soft px-3 py-2 text-sm text-success-text ${className}`}>
+      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
       <span>{children}</span>
     </p>
   )

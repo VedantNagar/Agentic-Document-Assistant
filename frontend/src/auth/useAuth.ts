@@ -12,6 +12,8 @@ export interface AuthState {
   login: (email: string, password: string) => Promise<void>
   register: (name: string, email: string, password: string, inviteCode?: string) => Promise<void>
   logout: () => void
+  // After the account page saves a change, so the header updates at once.
+  updateUser: (user: User) => void
 }
 
 // "Context" lets any component read the logged-in user without passing it

@@ -6,10 +6,21 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database.connection import get_db
 from app.database.models.user import User
-from app.database.schemas.user import UserCreate, UserResponse, LoginRequest, TokenResponse
+from app.database.models.workspace import Workspace
+from app.database.schemas.user import (
+    AccountDelete,
+    AvatarUpdate,
+    LoginRequest,
+    PasswordChange,
+    ProfileUpdate,
+    TokenResponse,
+    UserCreate,
+    UserResponse,
+)
 from app.auth.hashing import hash_password, verify_password
 from app.auth.jwt import create_access_token
 from app.auth.dependencies import get_current_user
+from app.api.routes.workspaces import purge_workspace_files
 
 
 router = APIRouter(
@@ -64,7 +75,6 @@ def register_user(
         name=user.name,
         email=user.email,
         hashed_password=hashed_password,
-        profile_image=user.profile_image
     )
 
     db.add(new_user)
@@ -110,3 +120,98 @@ def get_me(current_user: User = Depends(get_current_user)):
     # get_current_user already fetched the user from DB.
     # We just return it — no extra DB call needed.
     return current_user
+
+
+# ── Account settings ──────────────────────────────────────────────────────────
+
+def _check_password(user: User, password: str | None) -> None:
+    # 400, not 401: the frontend treats any 401 as "session expired" and logs
+    # the user out, which is the wrong reaction to a mistyped password.
+    if not password or not verify_password(password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_me(
+    changes: ProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if changes.name is not None:
+        name = changes.name.strip()
+        if not name:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Name cannot be empty.")
+        current_user.name = name
+
+    if changes.email is not None and changes.email.lower() != current_user.email.lower():
+        # The email is the login. Someone using a laptop left logged in
+        # could otherwise change it and lock the owner out, so changing it
+        # needs the password.
+        _check_password(current_user, changes.current_password)
+        taken = db.query(User).filter(User.email == changes.email, User.id != current_user.id).first()
+        if taken:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Another account already uses this email.",
+            )
+        current_user.email = changes.email
+
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(
+    body: PasswordChange,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _check_password(current_user, body.current_password)
+    current_user.hashed_password = hash_password(body.new_password)
+    db.commit()
+    return None
+
+
+@router.put("/me/avatar", response_model=UserResponse)
+def set_avatar(
+    body: AvatarUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    current_user.profile_image = body.image
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@router.delete("/me/avatar", response_model=UserResponse)
+def remove_avatar(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    current_user.profile_image = None
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_me(
+    body: AccountDelete,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # Asking for the password again makes deleting everything a deliberate act.
+    _check_password(current_user, body.password)
+    # The cascade removes workspaces, documents, chats and messages from
+    # Postgres; PDFs and vectors live elsewhere and are removed here.
+    workspaces = db.query(Workspace).filter(Workspace.user_id == current_user.id).all()
+    for workspace in workspaces:
+        purge_workspace_files(workspace)
+    db.delete(current_user)
+    db.commit()
+    return None

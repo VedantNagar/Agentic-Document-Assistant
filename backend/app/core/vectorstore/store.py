@@ -140,6 +140,21 @@ class VectorStore:
 
         return output
 
+    def get_texts(self, workspace_id: int, keys: list[tuple[int, int]]) -> dict[tuple[int, int], str]:
+        """
+        Fetch chunk texts by (document_id, chunk_index), using the same
+        deterministic ids as upsert. Chunks that no longer exist (document
+        deleted) are simply missing from the result.
+        """
+        if not keys:
+            return {}
+        ids = [f"ws{workspace_id}:doc{d}:chunk{i}" for d, i in keys]
+        found = self._collection.get(ids=ids, include=["documents", "metadatas"])
+        return {
+            (m["document_id"], m["chunk_index"]): text
+            for text, m in zip(found["documents"], found["metadatas"])
+        }
+
     def delete_document(self, document_id: int, workspace_id: int) -> None:
         """Remove all vectors that belong to a specific document."""
 
