@@ -11,6 +11,7 @@ export function AuthCard({
   title,
   subtitle,
   error,
+  notice,
   submitting,
   submitLabel,
   onSubmit,
@@ -20,6 +21,8 @@ export function AuthCard({
   title: string
   subtitle: string
   error: string | null
+  // A neutral note above the form, e.g. why the user was logged out.
+  notice?: string | null
   submitting: boolean
   submitLabel: string
   onSubmit: () => void
@@ -55,6 +58,11 @@ export function AuthCard({
             <p className="text-sm text-muted">{subtitle}</p>
           </div>
 
+          {notice && !error && (
+            <p role="status" className="rounded-lg bg-primary-soft px-3 py-2 text-sm text-primary-text">
+              {notice}
+            </p>
+          )}
           {error && <ErrorMessage>{error}</ErrorMessage>}
 
           {children}

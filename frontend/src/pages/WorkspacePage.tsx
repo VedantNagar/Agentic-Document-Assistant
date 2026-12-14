@@ -8,6 +8,7 @@ import { ChatPanel } from '../components/ChatPanel'
 import { DocumentsPanel } from '../components/DocumentsPanel'
 import { focusRing } from '../components/styles'
 import { ErrorMessage } from '../components/ui'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 type Tab = 'chat' | 'documents'
 
@@ -15,6 +16,7 @@ type Tab = 'chat' | 'documents'
 export function WorkspacePage() {
   const { workspaceId } = useParams()
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
+  useDocumentTitle(workspace?.name)
   const [documentCount, setDocumentCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
 

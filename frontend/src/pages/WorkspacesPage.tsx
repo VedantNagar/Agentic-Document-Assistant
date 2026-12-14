@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Briefcase, CalendarDays, FileText, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Briefcase, CalendarDays, FileText, MessageSquare, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { Link } from 'react-router'
 import { api } from '../api/client'
 import type { Workspace } from '../api/types'
@@ -8,12 +8,15 @@ import { Menu } from '../components/Menu'
 import { focusRing } from '../components/styles'
 import { Button, Card, ErrorMessage, Input } from '../components/ui'
 import { formatDate, plural } from '../lib/format'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 // A workspace is one matter or case: its own documents and chats.
 export function WorkspacesPage() {
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null) // null = still loading
   const [loadError, setLoadError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [query, setQuery] = useState('')
+  useDocumentTitle('Workspaces')
 
   useEffect(() => {
     api<Workspace[]>('/workspaces')
@@ -33,6 +36,11 @@ export function WorkspacesPage() {
   const removed = (id: number) => setWorkspaces((list) => list?.filter((w) => w.id !== id) ?? null)
 
   const empty = workspaces?.length === 0
+
+  // A search box only once the list is long enough to need one.
+  const SEARCH_FROM = 7
+  const q = query.trim().toLowerCase()
+  const shown = q ? (workspaces ?? []).filter((w) => `${w.name} ${w.description ?? ''}`.toLowerCase().includes(q)) : workspaces
 
   return (
     <AppLayout>
@@ -77,9 +85,32 @@ export function WorkspacesPage() {
         </div>
       )}
 
-      {workspaces && workspaces.length > 0 && (
-        <ul className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {workspaces.map((ws) => (
+      {workspaces && workspaces.length >= SEARCH_FROM && (
+        <div className="relative mt-8 max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden />
+          <Input
+            type="search"
+            aria-label="Search workspaces"
+            placeholder="Search by name or description"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="pl-9"
+          />
+        </div>
+      )}
+
+      {q && shown?.length === 0 && (
+        <p className="mt-8 text-sm text-muted">
+          No workspace matches “{query.trim()}”.{' '}
+          <button onClick={() => setQuery('')} className={`rounded font-medium text-primary-text hover:underline ${focusRing}`}>
+            Clear search
+          </button>
+        </p>
+      )}
+
+      {shown && shown.length > 0 && (
+        <ul className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${workspaces && workspaces.length >= SEARCH_FROM ? 'mt-6' : 'mt-8'}`}>
+          {shown.map((ws) => (
             <WorkspaceCard key={ws.id} workspace={ws} onUpdated={updated} onDeleted={removed} />
           ))}
         </ul>

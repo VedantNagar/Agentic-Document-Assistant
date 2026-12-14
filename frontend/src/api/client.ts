@@ -1,9 +1,9 @@
 // One place for every call to the backend, so the base URL, the login token
 // and error handling are written once instead of in every page.
 
-// Empty in development (the Vite proxy forwards /api). In production the
-// frontend and backend live on different domains, so the build sets this
-// to the backend's URL, e.g. VITE_API_URL=https://api.example.com
+// Empty in development (the Vite proxy forwards /api) and in Docker (nginx
+// forwards /api). Only needed if the backend ever lives on another domain:
+// then the build sets it, e.g. VITE_API_URL=https://api.example.com
 const BASE_URL = import.meta.env.VITE_API_URL ?? ''
 
 const TOKEN_KEY = 'token'
@@ -42,7 +42,18 @@ function readableDetail(detail: unknown): string | null {
   return null
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+// Messages for failures that never reach our backend's own error handling,
+// worded for people who don't know what "fetch" or "502" means.
+const OFFLINE_MESSAGE = "Can't reach the server. Check your internet connection and try again."
+const SERVER_DOWN_MESSAGE = 'The server is not responding right now. Please try again in a minute.'
+
+// Remembers, across the redirect, that the user was logged out because the
+// session ended, so the login page can say why instead of silently appearing.
+export const SESSION_EXPIRED_KEY = 'sessionExpired'
+
+// Sends the request and turns any failure into an ApiError with a readable
+// message. Shared by api() (JSON) and apiBlob() (files).
+async function request(path: string, options: RequestInit): Promise<Response> {
   const headers = new Headers(options.headers)
   const token = tokenStore.get()
   if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -51,24 +62,44 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetch(`${BASE_URL}/api${path}`, { ...options, headers })
+  let response: Response
+  try {
+    response = await fetch(`${BASE_URL}/api${path}`, { ...options, headers })
+  } catch {
+    // fetch only throws when no answer arrived at all: offline, DNS, server down.
+    throw new ApiError(0, OFFLINE_MESSAGE)
+  }
 
   if (!response.ok) {
     if (response.status === 401 && token) {
       tokenStore.clear()
+      sessionStorage.setItem(SESSION_EXPIRED_KEY, '1')
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
     }
 
-    let message = `Request failed (${response.status})`
+    let message: string | null = null
     try {
-      message = readableDetail((await response.json()).detail) ?? message
+      message = readableDetail((await response.json()).detail)
     } catch {
-      // Body was not JSON; keep the generic message.
+      // Body was not JSON, e.g. nginx's own error page when the backend is down.
+    }
+    if (!message) {
+      message = [502, 503, 504].includes(response.status) ? SERVER_DOWN_MESSAGE : `Request failed (${response.status})`
     }
     throw new ApiError(response.status, message)
   }
+  return response
+}
 
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await request(path, options)
   // 204 No Content (e.g. delete) has no body to parse.
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+// For files (the original PDFs). The token travels in a header, which a plain
+// <a href> can't send, so the file is fetched here and handed to the browser.
+export async function apiBlob(path: string): Promise<Blob> {
+  return (await request(path, {})).blob()
 }

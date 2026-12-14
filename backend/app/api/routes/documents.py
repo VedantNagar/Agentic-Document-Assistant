@@ -1,7 +1,10 @@
 import io
 import uuid
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
@@ -163,6 +166,45 @@ def get_document(
         )
 
     return document
+
+# Download / view the original PDF
+@router.get("/{document_id}/file")
+def get_document_file(
+    workspace_id: int,
+    document_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Lets the user open the cited page and read it in context, instead of
+    # trusting the answer. The same ownership checks as get_document: the
+    # workspace must belong to the caller.
+    document = get_document(workspace_id, document_id, db, current_user)
+
+    try:
+        file = get_storage().open(document.storage_key)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The file for this document is missing."
+        )
+
+    def chunks():
+        with file:
+            while chunk := file.read(1024 * 1024):
+                yield chunk
+
+    return StreamingResponse(
+        chunks(),
+        media_type="application/pdf",
+        headers={
+            # "inline": show in the browser's PDF viewer rather than download.
+            # filename* (RFC 5987) keeps non-English filenames intact.
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(document.filename)}",
+            # Personal legal documents: never keep a copy in shared caches.
+            "Cache-Control": "private, no-store",
+        },
+    )
+
 
 # Delete document
 @router.delete(

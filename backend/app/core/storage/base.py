@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from typing import BinaryIO
 
 
 class StorageService(ABC):
@@ -13,4 +14,9 @@ class StorageService(ABC):
 
     @abstractmethod
     def exists(self, storage_key: str) -> bool:
+        pass
+
+    @abstractmethod
+    def open(self, storage_key: str) -> BinaryIO:
+        """Open a stored file for reading. Raises FileNotFoundError if missing."""
         pass

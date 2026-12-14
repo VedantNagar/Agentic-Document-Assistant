@@ -3,10 +3,12 @@ import { Link, Navigate, useNavigate } from 'react-router'
 import { api, ApiError } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { AuthCard, Field } from '../components/AuthForm'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 const MIN_PASSWORD = 8 // Same rule as the backend's UserCreate schema.
 
 export function RegisterPage() {
+  useDocumentTitle('Create account')
   const { user, register } = useAuth()
   const navigate = useNavigate()
 

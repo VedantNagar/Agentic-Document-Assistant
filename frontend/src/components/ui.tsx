@@ -1,5 +1,5 @@
-import { forwardRef, useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
-import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
+import { forwardRef, useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2 } from 'lucide-react'
 import { focusRing, inputClass } from './styles'
 
 // Small set of shared building blocks, so every screen's buttons, inputs and
@@ -48,12 +48,41 @@ export function Field({ label, hint, ...input }: { label: string; hint?: string 
   // label, so a screen reader announces the field as "Current password",
   // then the hint, instead of one long run-on name.
   const hintId = useId()
+  const generatedId = useId()
+  const inputId = input.id ?? generatedId
+  // Passwords get a show/hide button: typing a long password blind on a
+  // phone keyboard is the most common reason for "wrong password".
+  const [visible, setVisible] = useState(false)
+  const isPassword = input.type === 'password'
+
   return (
     <div>
-      <label className="block">
-        <span className="text-sm font-medium text-fg">{label}</span>
-        <Input {...input} aria-describedby={hint ? hintId : undefined} className="mt-1.5" />
+      {/* Linked by htmlFor rather than wrapping the input: a <label> around
+          the show/hide button would make the field's name "Password Show
+          password" for screen readers. */}
+      <label htmlFor={inputId} className="block text-sm font-medium text-fg">
+        {label}
       </label>
+      <div className="relative mt-1.5">
+        <Input
+          {...input}
+          id={inputId}
+          type={isPassword && visible ? 'text' : input.type}
+          aria-describedby={hint ? hintId : undefined}
+          className={isPassword ? 'pr-10' : ''}
+        />
+        {isPassword && (
+          <button
+            type="button"
+            onClick={() => setVisible((v) => !v)}
+            aria-label={visible ? 'Hide password' : 'Show password'}
+            title={visible ? 'Hide password' : 'Show password'}
+            className={`absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-lg text-subtle hover:text-fg ${focusRing}`}
+          >
+            {visible ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
+          </button>
+        )}
+      </div>
       {hint && (
         <span id={hintId} className="mt-1 block text-xs text-subtle">
           {hint}

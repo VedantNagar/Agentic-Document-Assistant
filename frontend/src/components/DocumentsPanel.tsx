@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCl
 import { api } from '../api/client'
 import type { DocumentInfo, DocumentStatus } from '../api/types'
 import { formatDateTime, formatSize, plural } from '../lib/format'
+import { openDocument } from '../lib/openDocument'
 import { focusRing } from './styles'
 import { Button, Card, ErrorMessage } from './ui'
 
@@ -33,16 +34,23 @@ export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: nu
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const load = useCallback(
-    () =>
-      api<DocumentInfo[]>(`/workspaces/${workspaceId}/documents`)
-        .then((docs) => {
-          setDocuments(docs)
-          setLoadError(null)
-        })
-        .catch((err) => setLoadError(err.message)),
-    [workspaceId],
-  )
+  // Bumped on every local change (upload finished, document deleted). A list
+  // request sent before such a change can answer after it; applying that
+  // older list would make a just-uploaded document vanish (and stop polling)
+  // or a deleted one reappear. Such stale answers are dropped and the list
+  // is fetched again.
+  const changes = useRef(0)
+
+  const load = useCallback(function fetchList(): Promise<void> {
+    const sentAt = changes.current
+    return api<DocumentInfo[]>(`/workspaces/${workspaceId}/documents`)
+      .then((docs) => {
+        if (sentAt !== changes.current) return fetchList()
+        setDocuments(docs)
+        setLoadError(null)
+      })
+      .catch((err) => setLoadError(err.message))
+  }, [workspaceId])
 
   useEffect(() => {
     load()
@@ -78,6 +86,7 @@ export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: nu
       form.append('file', file)
       try {
         const doc = await api<DocumentInfo>(`/workspaces/${workspaceId}/documents`, { method: 'POST', body: form })
+        changes.current++
         setDocuments((list) => [doc, ...(list ?? [])])
         setUploads((u) => u.filter((x) => x.key !== key)) // now shown in the list itself
       } catch (err) {
@@ -93,7 +102,10 @@ export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: nu
     uploadFiles(Array.from(e.dataTransfer.files))
   }
 
-  const removed = (id: number) => setDocuments((list) => list?.filter((d) => d.id !== id) ?? null)
+  const removed = (id: number) => {
+    changes.current++
+    setDocuments((list) => list?.filter((d) => d.id !== id) ?? null)
+  }
   const processing = documents?.filter((d) => isPending(d.status)).length ?? 0
 
   return (
@@ -216,6 +228,15 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
     }
   }
 
+  const open = async () => {
+    setError(null)
+    try {
+      await openDocument(doc.workspace_id, doc.id)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open the document.')
+    }
+  }
+
   return (
     <li className="px-4 py-3">
       <div className="flex items-center gap-3">
@@ -223,8 +244,11 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
           <FileText className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-fg" title={doc.filename}>
-            {doc.filename}
+          <p className="truncate text-sm font-medium text-fg">
+            {/* Opens the original PDF in a new tab, to read it in full. */}
+            <button onClick={open} title="Open the PDF" aria-label={`Open ${doc.filename}`} className={`inline rounded text-left hover:text-primary-text hover:underline ${focusRing}`}>
+              {doc.filename}
+            </button>
           </p>
           <p className="text-xs text-subtle">
             {formatSize(doc.file_size)} · {formatDateTime(doc.created_at)}

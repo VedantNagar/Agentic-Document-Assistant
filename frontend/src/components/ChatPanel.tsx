@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowUp, Check, Copy, FileText, MessageSquare, Plus, Scale, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowUp, Check, Copy, ExternalLink, FileText, MessageSquare, Plus, Scale, Sparkles, Trash2, Upload } from 'lucide-react'
 import Markdown from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import type { Chat, Message, Source } from '../api/types'
 import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate } from '../lib/format'
+import { openDocument } from '../lib/openDocument'
 import { focusRing } from './styles'
 import { Button, ErrorMessage } from './ui'
 
@@ -92,9 +93,17 @@ export function ChatPanel({
     }
   }, [chatId, heldChatId, workspaceId])
 
-  // Keep the newest message in view.
+  // Set when an answer arrives, so the next scroll goes to its start.
+  const newAnswerId = useRef<number | null>(null)
+
+  // Keep the newest message in view. A new answer is scrolled to its *start*:
+  // legal answers are often longer than the screen, and jumping to the end
+  // would make the reader scroll back up to find where it begins.
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' })
+    const answer = newAnswerId.current !== null ? document.getElementById(`answer-${newAnswerId.current}`) : null
+    newAnswerId.current = null
+    if (answer) answer.scrollIntoView({ block: 'start' })
+    else bottom.current?.scrollIntoView({ block: 'end' })
   }, [messages, sending])
 
   // Grow the text box with its content (up to ~8 lines), then scroll inside it.
@@ -140,13 +149,15 @@ export function ChatPanel({
         method: 'POST',
         body: JSON.stringify({ content: question }),
       })
+      newAnswerId.current = answer.id
       updateMessages(id, (m) => [...m, answer])
       loadChats() // the backend titles a chat after its first question
     } catch (err) {
       // The backend discards an unanswered question, so we do too, and give
       // the text back so the user can simply press Send again.
       updateMessages(id, (m) => m.filter((x) => x.id !== pending.id))
-      setInput(question)
+      // Unless they already started typing the next question meanwhile.
+      setInput((current) => (current.trim() ? current : question))
       setError(err instanceof Error ? err.message : 'Could not get an answer.')
     } finally {
       setSending(false)
@@ -220,7 +231,7 @@ export function ChatPanel({
 
             {showEmpty && <EmptyChat documentCount={documentCount} onAsk={send} onGoToDocuments={onGoToDocuments} />}
 
-            {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id} text={m.content} /> : <Answer key={m.id} message={m} />))}
+            {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id} text={m.content} /> : <Answer key={m.id} message={m} workspaceId={workspaceId} />))}
 
             {sending && (
               <div className="flex gap-3">
@@ -255,7 +266,6 @@ export function ChatPanel({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
-                disabled={sending}
                 className="max-h-50 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-fg placeholder:text-subtle focus:outline-none disabled:opacity-60"
               />
               <button
@@ -412,18 +422,36 @@ function UserMessage({ text }: { text: string }) {
   )
 }
 
-function Answer({ message }: { message: Message }) {
-  const [copied, setCopied] = useState(false)
+// Copy text even where the modern clipboard API is unavailable (it needs
+// HTTPS, and some browsers refuse it): fall back to the old select-and-copy.
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  }
+}
+
+function Answer({ message, workspaceId }: { message: Message; workspaceId: number }) {
+  const [copied, setCopied] = useState<boolean | null>(null) // null = not tried
 
   // Lawyers paste answers into notes and drafts; one click beats selecting text.
   const copy = async () => {
-    await navigator.clipboard.writeText(message.content)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    setCopied(await copyText(message.content))
+    setTimeout(() => setCopied(null), 2000)
   }
 
   return (
-    <div className="flex gap-3">
+    <div id={`answer-${message.id}`} className="flex scroll-mt-4 gap-3">
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
         {/* react-markdown never renders raw HTML from the answer, so a model
@@ -431,14 +459,14 @@ function Answer({ message }: { message: Message }) {
         <div className="prose prose-sm max-w-none">
           <Markdown remarkPlugins={[remarkGfm]}>{message.content}</Markdown>
         </div>
-        {message.sources && message.sources.length > 0 && <Sources sources={message.sources} />}
+        {message.sources && message.sources.length > 0 && <Sources sources={message.sources} workspaceId={workspaceId} />}
         <div className="mt-2">
           <button
             onClick={copy}
             className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-subtle hover:bg-surface-2 hover:text-fg ${focusRing}`}
           >
             {copied ? <Check className="h-3.5 w-3.5" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
-            {copied ? 'Copied' : 'Copy answer'}
+            {copied === null ? 'Copy answer' : copied ? 'Copied' : 'Copy failed: select the text instead'}
           </button>
         </div>
       </div>
@@ -448,8 +476,19 @@ function Answer({ message }: { message: Message }) {
 
 // Each source is a chip; clicking one shows the passage the answer used, so
 // the user can check the answer against the document instead of trusting it.
-function Sources({ sources }: { sources: Source[] }) {
+function Sources({ sources, workspaceId }: { sources: Source[]; workspaceId: number }) {
   const [open, setOpen] = useState<number | null>(null)
+  const [openError, setOpenError] = useState<string | null>(null)
+
+  // Reading the cited page in the real document is the surest check.
+  const openPdf = async (s: Source) => {
+    setOpenError(null)
+    try {
+      await openDocument(workspaceId, s.document_id, s.page_number)
+    } catch (err) {
+      setOpenError(err instanceof Error ? err.message : 'Could not open the document.')
+    }
+  }
 
   return (
     <div className="mt-3">
@@ -458,7 +497,10 @@ function Sources({ sources }: { sources: Source[] }) {
         {sources.map((s, i) => (
           <button
             key={`${s.document_id}-${s.page_number}`}
-            onClick={() => setOpen(open === i ? null : i)}
+            onClick={() => {
+              setOpen(open === i ? null : i)
+              setOpenError(null)
+            }}
             aria-expanded={open === i}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${focusRing} ${
               open === i ? 'border-primary bg-primary-soft text-primary-text' : 'border-line bg-surface text-muted hover:border-primary/50 hover:text-fg'
@@ -470,10 +512,20 @@ function Sources({ sources }: { sources: Source[] }) {
         ))}
       </div>
       {open !== null && (
-        <blockquote className="mt-2 whitespace-pre-line rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-3 text-sm leading-relaxed text-muted">
-          {/* Scanned PDFs give messy text; cleanExcerpt makes it readable. */}
-          {cleanExcerpt(sources[open].excerpt ?? '') || 'The passage text is no longer available (the document may have been deleted).'}
-        </blockquote>
+        <div className="mt-2 rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-3">
+          <blockquote className="whitespace-pre-line text-sm leading-relaxed text-muted">
+            {/* Scanned PDFs give messy text; cleanExcerpt makes it readable. */}
+            {cleanExcerpt(sources[open].excerpt ?? '') || 'The passage text is no longer available (the document may have been deleted).'}
+          </blockquote>
+          <button
+            onClick={() => openPdf(sources[open])}
+            className={`mt-2 inline-flex items-center gap-1.5 rounded-md text-xs font-medium text-primary-text hover:underline ${focusRing}`}
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+            Open page {sources[open].page_number} in the PDF
+          </button>
+          {openError && <p className="mt-1 text-xs text-danger-text">{openError}</p>}
+        </div>
       )}
     </div>
   )

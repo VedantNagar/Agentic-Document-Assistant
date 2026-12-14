@@ -10,6 +10,7 @@ import { focusRing } from '../components/styles'
 import { Button, Card, ErrorMessage, Field, SuccessMessage } from '../components/ui'
 import { formatDate } from '../lib/format'
 import { toAvatarDataUrl } from '../lib/image'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback)
 
@@ -28,6 +29,7 @@ const SECTIONS: { id: SectionId; label: string; short: string; icon: LucideIcon;
 export function AccountPage() {
   const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
+  useDocumentTitle('Account settings')
   const param = searchParams.get('section')
   const section: SectionId = SECTIONS.some((s) => s.id === param) ? (param as SectionId) : 'profile'
 

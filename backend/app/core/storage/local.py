@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import BinaryIO
 
 from .base import StorageService
 
@@ -39,6 +40,9 @@ class LocalStorage(StorageService):
                 parent.rmdir()
             except OSError:
                 pass  # still has files (or is already gone): leave it
+
+    def open(self, storage_key: str) -> BinaryIO:
+        return self._get_path(storage_key).open("rb")
 
     def exists(self, storage_key: str) -> bool:
         return self._get_path(storage_key).exists()

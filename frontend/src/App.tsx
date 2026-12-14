@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { AccountPage } from './pages/AccountPage'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { AuthProvider } from './auth/AuthContext'
 import { RequireAuth } from './auth/RequireAuth'
 import { LoginPage } from './pages/LoginPage'
@@ -13,6 +14,7 @@ const privatePage = (page: ReactNode) => <RequireAuth>{page}</RequireAuth>
 // The map of URLs to pages. Private pages are wrapped in <RequireAuth>.
 function App() {
   return (
+    <ErrorBoundary>
     <AuthProvider>
       <BrowserRouter>
         <Routes>
@@ -26,6 +28,7 @@ function App() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+    </ErrorBoundary>
   )
 }
 

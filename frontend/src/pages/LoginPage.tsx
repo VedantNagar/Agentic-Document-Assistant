@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router'
+import { SESSION_EXPIRED_KEY } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { AuthCard, Field } from '../components/AuthForm'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function LoginPage() {
   const { user, login } = useAuth()
@@ -14,6 +16,11 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // Set by the API client when a request was rejected because the login had
+  // expired. Read once, so the note doesn't come back on the next visit.
+  const [expired] = useState(() => sessionStorage.getItem(SESSION_EXPIRED_KEY) === '1')
+  useEffect(() => sessionStorage.removeItem(SESSION_EXPIRED_KEY), [])
+  useDocumentTitle('Log in')
 
   if (user) return <Navigate to={from} replace />
 
@@ -35,6 +42,7 @@ export function LoginPage() {
       title="Log in"
       subtitle="Welcome back."
       error={error}
+      notice={expired ? 'Your session has ended. Please log in again to continue where you left off.' : null}
       submitting={submitting}
       submitLabel="Log in"
       onSubmit={submit}
@@ -47,7 +55,7 @@ export function LoginPage() {
         </>
       }
     >
-      <Field label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+      <Field label="Email" type="email" autoComplete="email" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} />
       <Field
         label="Password"
         type="password"

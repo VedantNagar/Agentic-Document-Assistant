@@ -37,6 +37,15 @@ class S3Storage(StorageService):
             Key=storage_key,
         )
 
+    def open(self, storage_key: str):
+        try:
+            # The body is streamed: a 50 MB PDF is not loaded into memory at once.
+            return self.client.get_object(Bucket=self.bucket_name, Key=storage_key)["Body"]
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                raise FileNotFoundError(storage_key) from error
+            raise
+
     def exists(self, storage_key: str) -> bool:
         try:
             self.client.head_object(
