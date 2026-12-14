@@ -5,6 +5,7 @@ from app.auth.dependencies import get_current_user
 from app.config import settings
 from app.database.connection import get_db
 from app.database.models.chat import Chat
+from app.database.models.document import Document
 from app.database.models.message import Message
 from app.database.models.user import User
 from app.database.models.workspace import Workspace
@@ -17,6 +18,10 @@ from app.database.schemas.chat import (
 from app.core.rag.retriever import retrieve
 from app.core.rag.prompt import build_messages
 from app.core.llm.client import LLMUnavailableError, chat as llm_chat
+
+
+# Enough of a chunk to recognise the passage, without bloating every saved message.
+EXCERPT_CHARS = 500
 
 
 router = APIRouter(
@@ -167,6 +172,17 @@ def send_message(
             if m.id != user_message.id
         ]
 
+        # Attach file names so the prompt and the citations can say which
+        # document a passage came from, not just its page number.
+        doc_ids = {c["document_id"] for c in chunks}
+        filenames = dict(
+            db.query(Document.id, Document.filename)
+            .filter(Document.id.in_(doc_ids), Document.workspace_id == workspace_id)
+            .all()
+        )
+        for c in chunks:
+            c["filename"] = filenames.get(c["document_id"], "Document")
+
         # 4. Build the full prompt and call the LLM.
         messages = build_messages(
             question=body.content,
@@ -195,6 +211,8 @@ def send_message(
                     "document_id": c["document_id"],
                     "page_number": c["page_number"],
                     "chunk_index": c["chunk_index"],
+                    "filename": c["filename"],
+                    "excerpt": c["text"][:EXCERPT_CHARS],
                 })
 
     # 6. Persist and return the assistant message.

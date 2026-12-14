@@ -1,2 +1,5 @@
 /* Tailwind v4: this single import brings in all utility classes (e.g. "p-4", "text-sm"). */
 @import "tailwindcss";
+
+/* Adds the "prose" classes that style rendered Markdown (headings, lists, bold) in answers. */
+@plugin "@tailwindcss/typography";

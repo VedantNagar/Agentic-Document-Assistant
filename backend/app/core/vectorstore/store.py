@@ -1,4 +1,5 @@
 import logging
+import threading
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
@@ -166,6 +167,11 @@ class VectorStore:
 
 
 _store: VectorStore | None = None
+# Background processing runs in a thread pool. Two documents processed at
+# once right after a restart both found _store empty and opened ChromaDB
+# simultaneously, which crashes inside chromadb (KeyError: 'chroma') and
+# marked both documents as failed. The lock lets only one thread create it.
+_store_lock = threading.Lock()
 
 
 def get_vector_store() -> VectorStore:
@@ -174,6 +180,10 @@ def get_vector_store() -> VectorStore:
     global _store
 
     if _store is None:
-        _store = VectorStore()
+        with _store_lock:
+            # Checked again inside the lock: another thread may have created it
+            # while we were waiting.
+            if _store is None:
+                _store = VectorStore()
 
     return _store

@@ -4,7 +4,7 @@ about legal documents — writ petitions, court orders, affidavits, judgments, a
 Rules you must follow:
 1. Answer ONLY using the context passages provided below. Do not use outside knowledge.
 2. If the answer is not in the context, say clearly: "I could not find this information in the uploaded documents."
-3. Always cite the page number(s) where you found the information, e.g. "(Page 4)".
+3. Always cite the document and page number(s) where you found the information, e.g. "(order.pdf, Page 4)".
 4. Be precise and factual. Do not speculate or add opinions.
 5. If a question has multiple parts, answer each part separately.
 6. Use plain language — the person asking may not be a lawyer."""
@@ -28,10 +28,10 @@ def build_messages(
     not just what fits around the latest user message.
     """
 
-    # Format each retrieved chunk with its page number so the model
-    # can reference it in citations.
+    # Label each chunk with its file AND page: with several documents in a
+    # workspace, "Page 4" alone is ambiguous and so would the citations be.
     context_text = "\n\n".join(
-        f"[Page {c['page_number']}]\n{c['text']}"
+        f"[{c.get('filename', 'Document')}, Page {c['page_number']}]\n{c['text']}"
         for c in context_chunks
     )
 

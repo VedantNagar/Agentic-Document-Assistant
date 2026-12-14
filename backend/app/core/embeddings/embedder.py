@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import Optional
 
 from sentence_transformers import SentenceTransformer
@@ -51,6 +52,9 @@ class Embedder:
 # and reused for every subsequent call. Loading it per-request would
 # cost several seconds each time.
 _embedder: Optional[Embedder] = None
+# Background processing runs in a thread pool, so two uploads right after a
+# restart can both reach "_embedder is None" at once and load the model twice.
+_embedder_lock = threading.Lock()
 
 
 def get_embedder() -> Embedder:
@@ -59,6 +63,10 @@ def get_embedder() -> Embedder:
     global _embedder
 
     if _embedder is None:
-        _embedder = Embedder(settings.EMBEDDING_MODEL)
+        with _embedder_lock:
+            # Checked again inside the lock: another thread may have created it
+            # while we were waiting.
+            if _embedder is None:
+                _embedder = Embedder(settings.EMBEDDING_MODEL)
 
     return _embedder

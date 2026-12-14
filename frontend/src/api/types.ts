@@ -29,6 +29,31 @@ export interface DocumentInfo {
   created_at: string
 }
 
+export interface Chat {
+  id: number
+  workspace_id: number
+  title: string
+  created_at: string
+}
+
+export interface Source {
+  document_id: number
+  page_number: number
+  chunk_index: number
+  // Missing on answers saved before the backend started storing them.
+  filename?: string | null
+  excerpt?: string | null
+}
+
+export interface Message {
+  id: number
+  chat_id: number
+  role: 'user' | 'assistant'
+  content: string
+  sources: Source[] | null
+  created_at: string
+}
+
 export interface TokenResponse {
   access_token: string
   token_type: string
