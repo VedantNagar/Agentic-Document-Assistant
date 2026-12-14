@@ -7,16 +7,21 @@ import { Brand } from './Brand'
 import { ThemeToggle } from './ThemeToggle'
 import { focusRing } from './styles'
 
+// One width on every page: if the header changed width between pages, the
+// logo and buttons would jump sideways on each navigation.
+const WIDTH = 'max-w-7xl'
+
 // The frame around every logged-in page: top bar with the brand (a link
 // home), theme switch, the user and Log out. Pages only supply their content.
-export function AppLayout({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
+
+export function AppLayout({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth()
 
   return (
     <div className="min-h-screen">
       {/* Sticky so Log out and the way home stay reachable on long pages. */}
       <header className="sticky top-0 z-30 border-b border-line bg-surface/85 backdrop-blur">
-        <div className={`mx-auto flex h-14 items-center justify-between gap-4 px-4 sm:px-6 ${wide ? 'max-w-7xl' : 'max-w-6xl'}`}>
+        <div className={`mx-auto flex h-14 items-center justify-between gap-4 px-4 sm:px-6 ${WIDTH}`}>
           <Link to="/" aria-label="Legal Research Assistant, all workspaces" className={`rounded-lg ${focusRing}`}>
             <Brand compact />
           </Link>
@@ -44,7 +49,7 @@ export function AppLayout({ children, wide = false }: { children: ReactNode; wid
           </div>
         </div>
       </header>
-      <main className={`mx-auto px-4 py-8 sm:px-6 ${wide ? 'max-w-7xl' : 'max-w-6xl'}`}>{children}</main>
+      <main className={`mx-auto px-4 py-8 sm:px-6 ${WIDTH}`}>{children}</main>
     </div>
   )
 }

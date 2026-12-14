@@ -42,7 +42,7 @@ export function WorkspacePage() {
     }`
 
   return (
-    <AppLayout wide>
+    <AppLayout>
       <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm text-subtle">
         <Link to="/" className={`rounded hover:text-fg ${focusRing}`}>
           ← All workspaces

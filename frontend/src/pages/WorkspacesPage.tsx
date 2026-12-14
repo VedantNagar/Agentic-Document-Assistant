@@ -7,8 +7,27 @@ import { AppLayout } from '../components/AppLayout'
 import { Menu } from '../components/Menu'
 import { focusRing } from '../components/styles'
 import { Button, Card, ErrorMessage, Input } from '../components/ui'
-import { formatDate, plural } from '../lib/format'
+import { formatDate, initials, plural } from '../lib/format'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
+
+// Tints for the workspace monograms. Each pairs a soft background with a
+// text colour readable on it, in light and dark mode.
+const TINTS = [
+  'bg-blue-500/12 text-blue-700 dark:text-blue-300',
+  'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+  'bg-amber-500/15 text-amber-800 dark:text-amber-300',
+  'bg-rose-500/12 text-rose-700 dark:text-rose-300',
+  'bg-violet-500/12 text-violet-700 dark:text-violet-300',
+  'bg-cyan-500/12 text-cyan-800 dark:text-cyan-300',
+]
+
+// The same name always gets the same colour, so a case is recognisable at a
+// glance across visits, like a contact's avatar.
+function tintFor(name: string): string {
+  let hash = 0
+  for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) | 0
+  return TINTS[Math.abs(hash) % TINTS.length]
+}
 
 // A workspace is one matter or case: its own documents and chats.
 export function WorkspacesPage() {
@@ -275,8 +294,11 @@ function WorkspaceCard({
           (after:inset-0), and the menu sits above it (z-10) so it stays usable. */}
       <Card className="group relative flex h-full flex-col p-5 transition-shadow hover:border-primary/40 hover:shadow-md">
         <div className="flex items-start justify-between gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text">
-            <Briefcase className="h-5 w-5" aria-hidden />
+          <span
+            aria-hidden
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${tintFor(workspace.name)}`}
+          >
+            {initials(workspace.name)}
           </span>
           {mode === 'view' && (
             <div className="relative z-10">
@@ -297,11 +319,7 @@ function WorkspaceCard({
         >
           {workspace.name}
         </Link>
-        {workspace.description ? (
-          <p className="mt-1 line-clamp-2 text-sm text-muted">{workspace.description}</p>
-        ) : (
-          <p className="mt-1 text-sm italic text-subtle">No description</p>
-        )}
+        {workspace.description && <p className="mt-1 line-clamp-2 text-sm text-muted">{workspace.description}</p>}
 
         <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 pt-4 text-xs text-subtle">
           <span className="inline-flex items-center gap-1">
