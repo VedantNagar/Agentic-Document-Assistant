@@ -10,7 +10,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading…</div>
+    return <div className="min-h-screen flex items-center justify-center text-muted">Loading…</div>
   }
   if (!user) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />

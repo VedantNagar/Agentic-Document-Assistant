@@ -19,6 +19,9 @@ class WorkspaceResponse(BaseModel):
     name: str
     description: str | None = None
     created_at: datetime
+    # Filled in by the list and single-workspace endpoints; 0 after create/rename.
+    document_count: int = 0
+    chat_count: int = 0
 
     class Config:
         from_attributes = True

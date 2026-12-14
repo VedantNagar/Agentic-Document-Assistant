@@ -1,8 +1,12 @@
-import type { FormEvent, InputHTMLAttributes, ReactNode } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import { Brand } from './Brand'
+import { ThemeToggle } from './ThemeToggle'
+import { Button, ErrorMessage } from './ui'
 
-// Shared layout and inputs for the login and register pages, so both look
-// the same and a style change happens in one place.
+export { Field } from './ui'
 
+// Shared frame for the login and register pages, so both look the same and
+// a style change happens in one place.
 export function AuthCard({
   title,
   subtitle,
@@ -29,48 +33,38 @@ export function AuthCard({
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="w-full max-w-sm">
-        <h1 className="text-center text-xl font-semibold text-slate-900">Legal Research Assistant</h1>
-        <form
-          onSubmit={handleSubmit}
-          className="mt-6 rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4"
-        >
+    <main className="relative flex min-h-screen flex-col items-center justify-center px-4 py-12">
+      {/* Soft wash of the brand colour behind the card; purely decorative. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-gradient-to-b from-primary-soft to-transparent"
+      />
+      <div className="absolute right-4 top-4">
+        <ThemeToggle />
+      </div>
+
+      <div className="relative w-full max-w-sm">
+        <div className="flex justify-center">
+          <Brand size="lg" />
+        </div>
+        <p className="mt-3 text-center text-sm text-muted">Ask questions about your case documents and get answers with page references.</p>
+
+        <form onSubmit={handleSubmit} className="mt-8 space-y-4 rounded-2xl border border-line bg-surface p-6 shadow-sm">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
-            <p className="text-sm text-slate-500">{subtitle}</p>
+            <h1 className="text-lg font-semibold text-fg">{title}</h1>
+            <p className="text-sm text-muted">{subtitle}</p>
           </div>
 
-          {error && (
-            <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
-              {error}
-            </p>
-          )}
+          {error && <ErrorMessage>{error}</ErrorMessage>}
 
           {children}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-md bg-slate-900 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-          >
+          <Button type="submit" loading={submitting} className="w-full">
             {submitting ? 'Please wait…' : submitLabel}
-          </button>
+          </Button>
         </form>
-        <p className="mt-4 text-center text-sm text-slate-600">{footer}</p>
+        <p className="mt-6 text-center text-sm text-muted">{footer}</p>
       </div>
     </main>
-  )
-}
-
-export function Field({ label, ...input }: { label: string } & InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <label className="block">
-      <span className="text-sm font-medium text-slate-700">{label}</span>
-      <input
-        {...input}
-        className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-      />
-    </label>
   )
 }

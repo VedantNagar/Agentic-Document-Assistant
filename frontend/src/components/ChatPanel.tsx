@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { ArrowUp, Check, Copy, FileText, MessageSquare, Plus, Scale, Sparkles, Trash2, Upload } from 'lucide-react'
 import Markdown from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
 import { api } from '../api/client'
 import type { Chat, Message, Source } from '../api/types'
+import { formatDate } from '../lib/format'
+import { focusRing } from './styles'
+import { Button, ErrorMessage } from './ui'
 
 const MAX_QUESTION = 4000 // Same limit as the backend's MessageRequest.
 
@@ -20,13 +24,22 @@ interface Conversation {
   messages: Message[]
 }
 
-export function ChatPanel({ workspaceId }: { workspaceId: number }) {
+export function ChatPanel({
+  workspaceId,
+  documentCount,
+  onGoToDocuments,
+}: {
+  workspaceId: number
+  documentCount: number
+  onGoToDocuments: () => void
+}) {
   const [chats, setChats] = useState<Chat[]>([])
   const [conversation, setConversation] = useState<Conversation>({ chatId: null, messages: [] })
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
+  const textarea = useRef<HTMLTextAreaElement>(null)
 
   // The open chat lives in the URL (?chat=12), so a refresh or a shared link
   // reopens the same conversation.
@@ -82,6 +95,14 @@ export function ChatPanel({ workspaceId }: { workspaceId: number }) {
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [messages, sending])
+
+  // Grow the text box with its content (up to ~8 lines), then scroll inside it.
+  useEffect(() => {
+    const el = textarea.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`
+  }, [input])
 
   const send = async (text: string) => {
     const question = text.trim()
@@ -149,72 +170,161 @@ export function ChatPanel({ workspaceId }: { workspaceId: number }) {
     if (id === chatId) selectChat(null)
   }
 
+  const showEmpty = !loadingMessages && messages.length === 0 && !sending
+
   return (
-    <div className="mt-4 grid gap-4 md:grid-cols-[14rem_1fr]">
-      <aside className="space-y-2">
-        <button
-          onClick={() => selectChat(null)}
-          className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700"
-        >
-          + New chat
-        </button>
-        <ul className="space-y-1" aria-label="Chats">
+    <div className="mt-6 grid gap-4 md:grid-cols-[16rem_1fr]">
+      {/* Chat list: a sidebar on wide screens, a dropdown on phones. */}
+      <aside className="hidden flex-col gap-3 md:flex">
+        <Button variant="secondary" onClick={() => selectChat(null)} className="w-full">
+          <Plus className="h-4 w-4" aria-hidden />
+          New chat
+        </Button>
+        {chats.length > 0 && <p className="px-1 text-xs font-medium uppercase tracking-wide text-subtle">Chats</p>}
+        <ul className="space-y-0.5" aria-label="Chats">
           {chats.map((c) => (
             <ChatListItem key={c.id} workspaceId={workspaceId} chat={c} active={c.id === chatId} onOpen={selectChat} onDeleted={deleted} />
           ))}
         </ul>
       </aside>
 
-      <section className="flex h-[70vh] flex-col rounded-xl border border-slate-200 bg-white">
-        <div className="flex-1 space-y-4 overflow-y-auto p-4">
-          {loadingMessages && <p className="text-slate-500">Loading…</p>}
-
-          {!loadingMessages && messages.length === 0 && !sending && (
-            <div className="mt-10 text-center">
-              <p className="text-slate-600">Ask a question about the documents in this workspace.</p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                {SUGGESTIONS.map((s) => (
-                  <button key={s} onClick={() => send(s)} className="rounded-full border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100">
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {messages.map((m) => (m.role === 'user' ? <UserBubble key={m.id} text={m.content} /> : <AnswerBubble key={m.id} message={m} />))}
-
-          {sending && <p className="text-sm text-slate-500">Searching your documents and writing an answer…</p>}
-          <div ref={bottom} />
+      <section className="flex h-[calc(100vh-18rem)] min-h-112 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
+        <div className="flex items-center gap-2 border-b border-line p-2 md:hidden">
+          <select
+            aria-label="Switch chat"
+            value={chatId ?? ''}
+            onChange={(e) => selectChat(e.target.value ? Number(e.target.value) : null)}
+            className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-fg"
+          >
+            <option value="">New chat</option>
+            {chats.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
+          <Button variant="secondary" size="sm" onClick={() => selectChat(null)} aria-label="Start a new chat">
+            <Plus className="h-4 w-4" aria-hidden />
+          </Button>
         </div>
 
-        {error && (
-          <p role="alert" className="mx-4 mb-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
-          </p>
-        )}
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+          <div className="mx-auto max-w-3xl space-y-6">
+            {loadingMessages && (
+              <div className="space-y-3" aria-label="Loading messages">
+                <div className="ml-auto h-10 w-1/2 animate-pulse rounded-2xl bg-surface-2" />
+                <div className="h-24 w-3/4 animate-pulse rounded-2xl bg-surface-2" />
+              </div>
+            )}
 
-        <form onSubmit={onSubmit} className="flex gap-2 border-t border-slate-200 p-3">
-          <textarea
-            aria-label="Your question"
-            rows={2}
-            maxLength={MAX_QUESTION}
-            placeholder="Ask about your documents…  (Enter to send, Shift+Enter for a new line)"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onKeyDown}
-            disabled={sending}
-            className="flex-1 resize-none rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-50"
-          />
-          <button
-            type="submit"
-            disabled={sending || !input.trim()}
-            className="self-end rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-          >
-            Send
-          </button>
-        </form>
+            {showEmpty && <EmptyChat documentCount={documentCount} onAsk={send} onGoToDocuments={onGoToDocuments} />}
+
+            {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id} text={m.content} /> : <Answer key={m.id} message={m} />))}
+
+            {sending && (
+              <div className="flex gap-3">
+                <AssistantAvatar />
+                <div className="flex items-center gap-2 pt-1.5 text-sm text-muted">
+                  <span className="flex gap-1" aria-hidden>
+                    {[0, 150, 300].map((d) => (
+                      <span key={d} className="h-1.5 w-1.5 animate-bounce rounded-full bg-subtle" style={{ animationDelay: `${d}ms` }} />
+                    ))}
+                  </span>
+                  Searching your documents and writing an answer…
+                </div>
+              </div>
+            )}
+            <div ref={bottom} />
+          </div>
+        </div>
+
+        <div className="border-t border-line bg-surface p-3 sm:px-8 sm:py-4">
+          <div className="mx-auto max-w-3xl">
+            {error && <ErrorMessage className="mb-2">{error}</ErrorMessage>}
+            <form
+              onSubmit={onSubmit}
+              className="flex items-end gap-2 rounded-xl border border-line bg-canvas p-2 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25"
+            >
+              <textarea
+                ref={textarea}
+                aria-label="Your question"
+                rows={1}
+                maxLength={MAX_QUESTION}
+                placeholder="Ask about your documents…"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={onKeyDown}
+                disabled={sending}
+                className="max-h-50 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-fg placeholder:text-subtle focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                aria-label="Send"
+                title="Send"
+                disabled={sending || !input.trim()}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-40 ${focusRing}`}
+              >
+                <ArrowUp className="h-4 w-4" aria-hidden />
+              </button>
+            </form>
+            <p className="mt-2 text-center text-xs text-subtle">
+              {/* Phones have no Shift+Enter, so the keyboard tip is for wider screens only. */}
+              <span className="hidden sm:inline">Enter to send, Shift+Enter for a new line. </span>
+              Answers come only from your documents; check the sources before relying on them.
+            </p>
+          </div>
+        </div>
       </section>
+    </div>
+  )
+}
+
+function EmptyChat({
+  documentCount,
+  onAsk,
+  onGoToDocuments,
+}: {
+  documentCount: number
+  onAsk: (q: string) => void
+  onGoToDocuments: () => void
+}) {
+  // Without documents every answer would be "nothing found"; point the user
+  // to the one thing they need to do first.
+  if (documentCount === 0) {
+    return (
+      <div className="flex flex-col items-center pt-10 text-center">
+        <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
+          <Upload className="h-6 w-6" aria-hidden />
+        </span>
+        <h2 className="mt-4 text-lg font-semibold text-fg">Upload a document first</h2>
+        <p className="mt-1 max-w-sm text-sm text-muted">Answers come from the PDFs in this workspace. Add one, then come back to ask questions.</p>
+        <Button className="mt-5" onClick={onGoToDocuments}>
+          Go to Documents
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-col items-center pt-10 text-center">
+      <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
+        <Sparkles className="h-6 w-6" aria-hidden />
+      </span>
+      <h2 className="mt-4 text-lg font-semibold text-fg">Ask about this case</h2>
+      <p className="mt-1 max-w-md text-sm text-muted">
+        Ask a question about the documents in this workspace. Every answer lists the pages it came from.
+      </p>
+      <div className="mt-6 flex flex-wrap justify-center gap-2">
+        {SUGGESTIONS.map((s) => (
+          <button
+            key={s}
+            onClick={() => onAsk(s)}
+            className={`rounded-full border border-line bg-surface px-3.5 py-1.5 text-sm text-fg transition-colors hover:border-primary/50 hover:bg-primary-soft ${focusRing}`}
+          >
+            {s}
+          </button>
+        ))}
+      </div>
     </div>
   )
 }
@@ -245,10 +355,10 @@ function ChatListItem({
 
   if (confirming) {
     return (
-      <li className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-800">
+      <li className="rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger-text">
         Delete this chat?
-        <span className="ml-2 inline-flex gap-2">
-          <button onClick={remove} className="font-medium underline">
+        <span className="ml-2 inline-flex gap-3">
+          <button onClick={remove} className="font-semibold underline">
             Delete
           </button>
           <button onClick={() => setConfirming(false)} className="underline">
@@ -260,38 +370,77 @@ function ChatListItem({
   }
 
   return (
-    <li className={`group flex items-center rounded-md ${active ? 'bg-slate-200' : 'hover:bg-slate-100'}`}>
-      <button onClick={() => onOpen(chat.id)} className="flex-1 truncate px-3 py-2 text-left text-sm text-slate-800" title={chat.title}>
-        {chat.title}
+    <li className={`group flex items-center rounded-lg ${active ? 'bg-primary-soft' : 'hover:bg-surface-2'}`}>
+      <button
+        onClick={() => onOpen(chat.id)}
+        aria-current={active ? 'true' : undefined}
+        className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-3 py-2 text-left ${focusRing}`}
+        title={chat.title}
+      >
+        <MessageSquare className={`mt-0.5 h-4 w-4 shrink-0 ${active ? 'text-primary-text' : 'text-subtle'}`} aria-hidden />
+        <span className="min-w-0">
+          <span className={`block truncate text-sm ${active ? 'font-medium text-primary-text' : 'text-fg'}`}>{chat.title}</span>
+          <span className="block text-xs text-subtle">{formatDate(chat.created_at)}</span>
+        </span>
       </button>
       <button
         onClick={() => setConfirming(true)}
         aria-label={`Delete chat ${chat.title}`}
-        className="px-2 text-slate-400 opacity-0 hover:text-red-600 group-hover:opacity-100 focus:opacity-100"
+        title="Delete chat"
+        className={`mr-1 rounded p-1.5 text-subtle opacity-0 hover:text-danger-text group-hover:opacity-100 focus:opacity-100 ${focusRing}`}
       >
-        ×
+        <Trash2 className="h-3.5 w-3.5" aria-hidden />
       </button>
     </li>
   )
 }
 
-function UserBubble({ text }: { text: string }) {
+function AssistantAvatar() {
+  return (
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-text" aria-hidden>
+      <Scale className="h-3.5 w-3.5" />
+    </span>
+  )
+}
+
+function UserMessage({ text }: { text: string }) {
   return (
     <div className="flex justify-end">
-      <p className="max-w-[80%] whitespace-pre-wrap rounded-2xl bg-slate-900 px-4 py-2 text-sm text-white">{text}</p>
+      <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-on-primary">{text}</p>
     </div>
   )
 }
 
-function AnswerBubble({ message }: { message: Message }) {
+function Answer({ message }: { message: Message }) {
+  const [copied, setCopied] = useState(false)
+
+  // Lawyers paste answers into notes and drafts; one click beats selecting text.
+  const copy = async () => {
+    await navigator.clipboard.writeText(message.content)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
+
   return (
-    <div className="max-w-[90%]">
-      {/* react-markdown never renders raw HTML from the answer, so a model
-          reply can't inject scripts into the page. */}
-      <div className="prose prose-sm prose-slate max-w-none rounded-2xl bg-slate-100 px-4 py-3">
-        <Markdown remarkPlugins={[remarkGfm]}>{message.content}</Markdown>
+    <div className="flex gap-3">
+      <AssistantAvatar />
+      <div className="min-w-0 flex-1">
+        {/* react-markdown never renders raw HTML from the answer, so a model
+            reply can't inject scripts into the page. */}
+        <div className="prose prose-sm max-w-none">
+          <Markdown remarkPlugins={[remarkGfm]}>{message.content}</Markdown>
+        </div>
+        {message.sources && message.sources.length > 0 && <Sources sources={message.sources} />}
+        <div className="mt-2">
+          <button
+            onClick={copy}
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-subtle hover:bg-surface-2 hover:text-fg ${focusRing}`}
+          >
+            {copied ? <Check className="h-3.5 w-3.5" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
+            {copied ? 'Copied' : 'Copy answer'}
+          </button>
+        </div>
       </div>
-      {message.sources && message.sources.length > 0 && <Sources sources={message.sources} />}
     </div>
   )
 }
@@ -302,22 +451,25 @@ function Sources({ sources }: { sources: Source[] }) {
   const [open, setOpen] = useState<number | null>(null)
 
   return (
-    <div className="mt-2">
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className="text-slate-500">Sources:</span>
+    <div className="mt-3">
+      <p className="text-xs font-medium uppercase tracking-wide text-subtle">Sources</p>
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
         {sources.map((s, i) => (
           <button
             key={`${s.document_id}-${s.page_number}`}
             onClick={() => setOpen(open === i ? null : i)}
             aria-expanded={open === i}
-            className={`rounded-full border px-2 py-0.5 ${open === i ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 text-slate-700 hover:bg-slate-100'}`}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${focusRing} ${
+              open === i ? 'border-primary bg-primary-soft text-primary-text' : 'border-line bg-surface text-muted hover:border-primary/50 hover:text-fg'
+            }`}
           >
+            <FileText className="h-3.5 w-3.5" aria-hidden />
             {s.filename ?? `Document ${s.document_id}`} · p. {s.page_number}
           </button>
         ))}
       </div>
       {open !== null && (
-        <blockquote className="mt-2 whitespace-pre-wrap rounded-md border-l-4 border-slate-300 bg-white px-3 py-2 text-xs text-slate-700">
+        <blockquote className="mt-2 whitespace-pre-wrap rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-3 text-sm leading-relaxed text-muted">
           {sources[open].excerpt ?? 'The passage text is not available for answers saved before sources showed excerpts.'}
         </blockquote>
       )}

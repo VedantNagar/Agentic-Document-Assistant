@@ -1,19 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { Briefcase, CalendarDays, FileText, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Link } from 'react-router'
 import { api } from '../api/client'
 import type { Workspace } from '../api/types'
 import { AppLayout } from '../components/AppLayout'
-
-const inputClass =
-  'block w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none'
-const primaryButton =
-  'rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50'
-const secondaryButton = 'rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100'
+import { Menu } from '../components/Menu'
+import { focusRing } from '../components/styles'
+import { Button, Card, ErrorMessage, Input } from '../components/ui'
+import { formatDate, plural } from '../lib/format'
 
 // A workspace is one matter or case: its own documents and chats.
 export function WorkspacesPage() {
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null) // null = still loading
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
 
   useEffect(() => {
     api<Workspace[]>('/workspaces')
@@ -23,37 +23,72 @@ export function WorkspacesPage() {
 
   // After create/rename/delete we update the list we already have instead of
   // fetching it again: the server's response tells us exactly what changed.
-  const added = (ws: Workspace) => setWorkspaces((list) => [ws, ...(list ?? [])])
-  const updated = (ws: Workspace) => setWorkspaces((list) => list?.map((w) => (w.id === ws.id ? ws : w)) ?? null)
+  const added = (ws: Workspace) => {
+    setWorkspaces((list) => [ws, ...(list ?? [])])
+    setCreating(false)
+  }
+  // Rename returns the workspace without counts; keep the ones we have.
+  const updated = (ws: Workspace) =>
+    setWorkspaces((list) => list?.map((w) => (w.id === ws.id ? { ...ws, document_count: w.document_count, chat_count: w.chat_count } : w)) ?? null)
   const removed = (id: number) => setWorkspaces((list) => list?.filter((w) => w.id !== id) ?? null)
+
+  const empty = workspaces?.length === 0
 
   return (
     <AppLayout>
-      <div className="flex items-baseline justify-between">
-        <h1 className="text-2xl font-semibold text-slate-900">Workspaces</h1>
-        <p className="text-sm text-slate-500">One workspace per case or matter.</p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-serif text-3xl font-semibold tracking-tight text-fg">Workspaces</h1>
+          <p className="mt-1 text-sm text-muted">One workspace per case or matter, with its own documents and chats.</p>
+        </div>
+        {!creating && !empty && (
+          <Button onClick={() => setCreating(true)}>
+            <Plus className="h-4 w-4" aria-hidden />
+            New workspace
+          </Button>
+        )}
       </div>
 
-      <CreateWorkspaceForm onCreated={added} />
+      {creating && <CreateWorkspaceForm onCreated={added} onCancel={() => setCreating(false)} />}
 
-      {loadError && <p role="alert" className="mt-6 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{loadError}</p>}
-      {workspaces === null && !loadError && <p className="mt-6 text-slate-500">Loading…</p>}
-      {workspaces?.length === 0 && (
-        <p className="mt-6 rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">
-          No workspaces yet. Create one above to start uploading documents.
-        </p>
+      {loadError && <ErrorMessage className="mt-6">{loadError}</ErrorMessage>}
+
+      {workspaces === null && !loadError && (
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Loading workspaces">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-40 animate-pulse rounded-xl border border-line bg-surface" />
+          ))}
+        </div>
       )}
 
-      <ul className="mt-6 grid gap-4 sm:grid-cols-2">
-        {workspaces?.map((ws) => (
-          <WorkspaceCard key={ws.id} workspace={ws} onUpdated={updated} onDeleted={removed} />
-        ))}
-      </ul>
+      {empty && !creating && (
+        <div className="mt-10 flex flex-col items-center rounded-2xl border border-dashed border-line bg-surface px-6 py-16 text-center">
+          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
+            <Briefcase className="h-6 w-6" aria-hidden />
+          </span>
+          <h2 className="mt-4 text-lg font-semibold text-fg">No workspaces yet</h2>
+          <p className="mt-1 max-w-sm text-sm text-muted">
+            Create a workspace for a case, upload its PDFs, and ask questions about them.
+          </p>
+          <Button className="mt-6" onClick={() => setCreating(true)}>
+            <Plus className="h-4 w-4" aria-hidden />
+            Create your first workspace
+          </Button>
+        </div>
+      )}
+
+      {workspaces && workspaces.length > 0 && (
+        <ul className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {workspaces.map((ws) => (
+            <WorkspaceCard key={ws.id} workspace={ws} onUpdated={updated} onDeleted={removed} />
+          ))}
+        </ul>
+      )}
     </AppLayout>
   )
 }
 
-function CreateWorkspaceForm({ onCreated }: { onCreated: (ws: Workspace) => void }) {
+function CreateWorkspaceForm({ onCreated, onCancel }: { onCreated: (ws: Workspace) => void; onCancel: () => void }) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -69,41 +104,55 @@ function CreateWorkspaceForm({ onCreated }: { onCreated: (ws: Workspace) => void
         body: JSON.stringify({ name: name.trim(), description: description.trim() || null }),
       })
       onCreated(ws)
-      setName('')
-      setDescription('')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create workspace.')
-    } finally {
       setSaving(false)
     }
   }
 
   return (
-    <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <input
-          aria-label="Workspace name"
-          placeholder="Name, e.g. Sharma v. State"
-          required
-          maxLength={100}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className={inputClass}
-        />
-        <input
-          aria-label="Description"
-          placeholder="Description (optional)"
-          maxLength={500}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          className={inputClass}
-        />
-        <button type="submit" disabled={saving || !name.trim()} className={`${primaryButton} shrink-0`}>
-          {saving ? 'Creating…' : 'New workspace'}
-        </button>
-      </div>
-      {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
-    </form>
+    <Card className="mt-6 p-5">
+      <form onSubmit={submit} onKeyDown={(e) => e.key === 'Escape' && onCancel()}>
+        <h2 className="text-base font-semibold text-fg">New workspace</h2>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="block">
+            <span className="text-sm font-medium text-fg">Name</span>
+            <Input
+              aria-label="Workspace name"
+              placeholder="e.g. Sharma v. State"
+              required
+              autoFocus
+              maxLength={100}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1.5"
+            />
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-fg">
+              Description <span className="font-normal text-subtle">(optional)</span>
+            </span>
+            <Input
+              aria-label="Description"
+              placeholder="e.g. Bail appeal, High Court"
+              maxLength={500}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="mt-1.5"
+            />
+          </label>
+        </div>
+        {error && <ErrorMessage className="mt-3">{error}</ErrorMessage>}
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={saving} disabled={!name.trim()}>
+            Create workspace
+          </Button>
+        </div>
+      </form>
+    </Card>
   )
 }
 
@@ -161,67 +210,100 @@ function WorkspaceCard({
     setMode('view')
   }
 
-  return (
-    <li className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      {mode === 'edit' ? (
-        <form onSubmit={save} className="space-y-2">
-          <input aria-label="Workspace name" required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
-          <input
-            aria-label="Description"
-            placeholder="Description (optional)"
-            maxLength={500}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className={inputClass}
-          />
-          <div className="flex gap-2">
-            <button type="submit" disabled={busy || !name.trim()} className={primaryButton}>
-              Save
-            </button>
-            <button type="button" onClick={cancelEdit} className={secondaryButton}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <>
-          <Link to={`/workspaces/${workspace.id}`} className="text-lg font-medium text-slate-900 hover:underline">
-            {workspace.name}
-          </Link>
-          {workspace.description && <p className="mt-1 text-sm text-slate-600">{workspace.description}</p>}
-          <p className="mt-2 text-xs text-slate-400">Created {new Date(workspace.created_at).toLocaleDateString()}</p>
-
-          {mode === 'confirmDelete' ? (
-            // Asked in place rather than with a browser popup: the warning
-            // spells out that documents and chats go too, which can't be undone.
-            <div className="mt-3 rounded-md bg-red-50 p-3 text-sm text-red-800">
-              <p>Delete this workspace with all its documents and chats? This cannot be undone.</p>
-              <div className="mt-2 flex gap-2">
-                <button
-                  onClick={remove}
-                  disabled={busy}
-                  className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                >
-                  {busy ? 'Deleting…' : 'Delete'}
-                </button>
-                <button onClick={() => setMode('view')} className={secondaryButton}>
-                  Cancel
-                </button>
-              </div>
+  if (mode === 'edit') {
+    return (
+      <li>
+        <Card className="h-full p-5">
+          <form onSubmit={save} onKeyDown={(e) => e.key === 'Escape' && cancelEdit()} className="space-y-3">
+            <Input aria-label="Workspace name" required autoFocus maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+            <Input
+              aria-label="Description"
+              placeholder="Description (optional)"
+              maxLength={500}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+            {error && <ErrorMessage>{error}</ErrorMessage>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={cancelEdit}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" loading={busy} disabled={!name.trim()}>
+                Save
+              </Button>
             </div>
-          ) : (
-            <div className="mt-3 flex gap-2">
-              <button onClick={() => setMode('edit')} className={secondaryButton}>
-                Rename
-              </button>
-              <button onClick={() => setMode('confirmDelete')} className={`${secondaryButton} text-red-700`}>
-                Delete
-              </button>
+          </form>
+        </Card>
+      </li>
+    )
+  }
+
+  return (
+    <li>
+      {/* The whole card is clickable: the title link is stretched over it
+          (after:inset-0), and the menu sits above it (z-10) so it stays usable. */}
+      <Card className="group relative flex h-full flex-col p-5 transition-shadow hover:border-primary/40 hover:shadow-md">
+        <div className="flex items-start justify-between gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text">
+            <Briefcase className="h-5 w-5" aria-hidden />
+          </span>
+          {mode === 'view' && (
+            <div className="relative z-10">
+              <Menu
+                label={`Options for ${workspace.name}`}
+                items={[
+                  { label: 'Rename', icon: <Pencil className="h-4 w-4" aria-hidden />, onSelect: () => setMode('edit') },
+                  { label: 'Delete', icon: <Trash2 className="h-4 w-4" aria-hidden />, danger: true, onSelect: () => setMode('confirmDelete') },
+                ]}
+              />
             </div>
           )}
-        </>
-      )}
-      {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
+        </div>
+
+        <Link
+          to={`/workspaces/${workspace.id}`}
+          className={`mt-4 rounded text-lg font-semibold text-fg after:absolute after:inset-0 after:rounded-xl group-hover:text-primary-text ${focusRing}`}
+        >
+          {workspace.name}
+        </Link>
+        {workspace.description ? (
+          <p className="mt-1 line-clamp-2 text-sm text-muted">{workspace.description}</p>
+        ) : (
+          <p className="mt-1 text-sm italic text-subtle">No description</p>
+        )}
+
+        <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 pt-4 text-xs text-subtle">
+          <span className="inline-flex items-center gap-1">
+            <FileText className="h-3.5 w-3.5" aria-hidden />
+            {plural(workspace.document_count, 'document')}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+            {plural(workspace.chat_count, 'chat')}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <CalendarDays className="h-3.5 w-3.5" aria-hidden />
+            {formatDate(workspace.created_at)}
+          </span>
+        </div>
+
+        {mode === 'confirmDelete' && (
+          // Asked in place rather than with a browser popup: the warning
+          // spells out that documents and chats go too, which can't be undone.
+          <div className="relative z-10 mt-4 rounded-lg bg-danger-soft p-3 text-sm text-danger-text">
+            <p>Delete this workspace with all its documents and chats? This cannot be undone.</p>
+            {error && <p className="mt-1 font-medium">{error}</p>}
+            <div className="mt-3 flex gap-2">
+              <Button variant="danger" size="sm" loading={busy} onClick={remove}>
+                Delete workspace
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setMode('view')}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </Card>
     </li>
   )
 }

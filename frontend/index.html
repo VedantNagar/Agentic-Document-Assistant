@@ -4,7 +4,21 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Declares that the page has its own dark theme, so browsers with
+         "auto dark mode" leave it alone instead of recolouring it. -->
+    <meta name="color-scheme" content="light dark" />
     <title>Legal Research Assistant</title>
+    <script>
+      // Runs before the page is drawn: apply the saved or system theme now,
+      // otherwise a dark-mode user sees a white flash while React loads.
+      ;(function () {
+        try {
+          var t = localStorage.getItem('theme') || 'system'
+          var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          if (dark) document.documentElement.classList.add('dark')
+        } catch (e) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

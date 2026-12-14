@@ -85,6 +85,18 @@ def _split_text(text: str) -> list[str]:
         # Advance start so the next chunk overlaps by `overlap` characters.
         next_start = end - overlap
 
+        # `end - overlap` usually lands inside a word ("...Respo|ndent)."),
+        # so the next chunk, and the excerpt shown to the user as its
+        # source, would start with a broken word. Move forward to the next
+        # word start; the overlap gets a few characters shorter, which is
+        # harmless.
+        if 0 < next_start < end and not text[next_start - 1].isspace():
+            space = text.find(" ", next_start, end)
+            newline = text.find("\n", next_start, end)
+            boundary = min((i for i in (space, newline) if i != -1), default=-1)
+            if boundary != -1:
+                next_start = boundary + 1
+
         # Safety: never go backwards — this would cause an infinite loop
         # on a pathological input (e.g. a single word longer than chunk_size).
         if next_start <= start:

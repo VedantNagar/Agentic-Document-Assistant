@@ -1,0 +1,67 @@
+import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { AlertCircle, Loader2 } from 'lucide-react'
+import { focusRing, inputClass } from './styles'
+
+// Small set of shared building blocks, so every screen's buttons, inputs and
+// messages look and behave the same, and a style change happens in one place.
+
+type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
+type Size = 'sm' | 'md'
+
+const variants: Record<Variant, string> = {
+  primary: 'bg-primary text-on-primary hover:bg-primary-hover shadow-sm',
+  secondary: 'border border-line bg-surface text-fg hover:bg-surface-2',
+  ghost: 'text-muted hover:bg-surface-2 hover:text-fg',
+  danger: 'bg-danger text-white hover:opacity-90 shadow-sm',
+}
+const sizes: Record<Size, string> = {
+  sm: 'h-8 px-3 text-sm gap-1.5',
+  md: 'h-10 px-4 text-sm gap-2',
+}
+
+export const Button = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size; loading?: boolean }
+>(function Button({ variant = 'primary', size = 'md', loading, className = '', children, disabled, ...props }, ref) {
+  return (
+    <button
+      ref={ref}
+      disabled={disabled || loading}
+      className={`inline-flex shrink-0 items-center justify-center rounded-lg font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 ${focusRing} ${variants[variant]} ${sizes[size]} ${className}`}
+      {...props}
+    >
+      {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+      {children}
+    </button>
+  )
+})
+
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input(
+  { className = '', ...props },
+  ref,
+) {
+  return <input ref={ref} className={`${inputClass} ${className}`} {...props} />
+})
+
+export function Field({ label, hint, ...input }: { label: string; hint?: string } & InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <label className="block">
+      <span className="text-sm font-medium text-fg">{label}</span>
+      <Input {...input} className="mt-1.5" />
+      {hint && <span className="mt-1 block text-xs text-subtle">{hint}</span>}
+    </label>
+  )
+}
+
+export function ErrorMessage({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return (
+    <p role="alert" className={`flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger-text ${className}`}>
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+      <span>{children}</span>
+    </p>
+  )
+}
+
+export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <div className={`rounded-xl border border-line bg-surface shadow-sm ${className}`}>{children}</div>
+}

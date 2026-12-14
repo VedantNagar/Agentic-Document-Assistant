@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCloud, X } from 'lucide-react'
 import { api } from '../api/client'
 import type { DocumentInfo, DocumentStatus } from '../api/types'
+import { formatDateTime, formatSize, plural } from '../lib/format'
+import { focusRing } from './styles'
+import { Button, Card, ErrorMessage } from './ui'
 
 // Same limit as the backend's MAX_DOCUMENT_SIZE_MB. Checked here only so the
 // user hears about a too-big file instantly instead of after a long upload.
@@ -8,11 +12,6 @@ const MAX_SIZE_MB = 50
 const POLL_MS = 2000
 
 const isPending = (s: DocumentStatus) => s === 'uploaded' || s === 'processing'
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 // Check a file before sending it; returns the reason it can't be uploaded.
 function rejectReason(file: File): string | null {
@@ -27,7 +26,7 @@ interface UploadItem {
   error: string | null // null while uploading
 }
 
-export function DocumentsPanel({ workspaceId }: { workspaceId: number }) {
+export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: number; onCountChange?: (n: number) => void }) {
   const [documents, setDocuments] = useState<DocumentInfo[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [uploads, setUploads] = useState<UploadItem[]>([])
@@ -48,6 +47,12 @@ export function DocumentsPanel({ workspaceId }: { workspaceId: number }) {
   useEffect(() => {
     load()
   }, [load])
+
+  // Keep the tab's document count in step with this list.
+  const count = documents?.length
+  useEffect(() => {
+    if (count !== undefined) onCountChange?.(count)
+  }, [count, onCountChange])
 
   // Processing runs in the background on the server, so the upload request
   // returns before the document is searchable. While any document is still
@@ -89,11 +94,10 @@ export function DocumentsPanel({ workspaceId }: { workspaceId: number }) {
   }
 
   const removed = (id: number) => setDocuments((list) => list?.filter((d) => d.id !== id) ?? null)
+  const processing = documents?.filter((d) => isPending(d.status)).length ?? 0
 
   return (
-    <section className="mt-6">
-      <h2 className="text-lg font-semibold text-slate-900">Documents</h2>
-
+    <section className="mt-6 space-y-6">
       <div
         onDragOver={(e) => {
           e.preventDefault()
@@ -101,19 +105,19 @@ export function DocumentsPanel({ workspaceId }: { workspaceId: number }) {
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className={`mt-3 rounded-xl border-2 border-dashed p-6 text-center text-sm ${
-          dragging ? 'border-slate-900 bg-slate-100' : 'border-slate-300 bg-white'
+        className={`flex flex-col items-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
+          dragging ? 'border-primary bg-primary-soft' : 'border-line bg-surface'
         }`}
       >
-        <p className="text-slate-600">Drag PDF files here, or</p>
-        <button
-          type="button"
-          onClick={() => fileInput.current?.click()}
-          className="mt-2 rounded-md bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-700"
-        >
+        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-primary-text">
+          <UploadCloud className="h-6 w-6" aria-hidden />
+        </span>
+        <p className="mt-3 font-medium text-fg">Drag PDF files here</p>
+        <p className="text-sm text-muted">or</p>
+        <Button type="button" variant="secondary" className="mt-2" onClick={() => fileInput.current?.click()}>
           Choose files
-        </button>
-        <p className="mt-2 text-xs text-slate-400">PDF only, up to {MAX_SIZE_MB} MB each. Scanned PDFs are read with OCR.</p>
+        </Button>
+        <p className="mt-3 text-xs text-subtle">PDF only, up to {MAX_SIZE_MB} MB each. Scanned PDFs are read with OCR.</p>
         <input
           ref={fileInput}
           type="file"
@@ -129,52 +133,76 @@ export function DocumentsPanel({ workspaceId }: { workspaceId: number }) {
       </div>
 
       {uploads.length > 0 && (
-        <ul className="mt-3 space-y-1 text-sm">
+        <ul className="space-y-2">
           {uploads.map((u) => (
-            <li key={u.key} className="flex items-center justify-between rounded-md bg-white px-3 py-2 shadow-sm">
-              <span className="truncate text-slate-700">{u.name}</span>
+            <li key={u.key} className="flex items-center gap-3 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm">
+              <FileText className="h-4 w-4 shrink-0 text-subtle" aria-hidden />
+              <span className="min-w-0 flex-1 truncate text-fg">{u.name}</span>
               {u.error ? (
-                <span className="flex items-center gap-3">
-                  <span role="alert" className="text-red-700">{u.error}</span>
-                  <button onClick={() => setUploads((x) => x.filter((y) => y.key !== u.key))} className="text-slate-500 underline">
-                    Dismiss
+                <>
+                  <span role="alert" className="text-danger-text">
+                    {u.error}
+                  </span>
+                  <button
+                    onClick={() => setUploads((x) => x.filter((y) => y.key !== u.key))}
+                    aria-label="Dismiss"
+                    title="Dismiss"
+                    className={`rounded p-1 text-subtle hover:bg-surface-2 hover:text-fg ${focusRing}`}
+                  >
+                    <X className="h-4 w-4" aria-hidden />
                   </button>
-                </span>
+                </>
               ) : (
-                <span className="text-slate-500">Uploading…</span>
+                <span className="inline-flex items-center gap-1.5 text-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  Uploading…
+                </span>
               )}
             </li>
           ))}
         </ul>
       )}
 
-      {loadError && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{loadError}</p>}
-      {documents === null && !loadError && <p className="mt-4 text-slate-500">Loading…</p>}
-      {documents?.length === 0 && <p className="mt-4 text-sm text-slate-500">No documents yet. Upload a PDF to start asking questions about it.</p>}
+      {loadError && <ErrorMessage>{loadError}</ErrorMessage>}
+      {documents === null && !loadError && <div className="h-32 animate-pulse rounded-xl border border-line bg-surface" />}
+      {documents?.length === 0 && uploads.length === 0 && (
+        <p className="text-center text-sm text-muted">No documents yet. Upload a PDF to start asking questions about it.</p>
+      )}
 
       {documents && documents.length > 0 && (
-        <ul className="mt-4 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-          {documents.map((doc) => (
-            <DocumentRow key={doc.id} doc={doc} onDeleted={removed} />
-          ))}
-        </ul>
+        <Card>
+          <div className="flex items-center justify-between border-b border-line px-4 py-3 text-sm">
+            <span className="font-medium text-fg">{plural(documents.length, 'document')}</span>
+            {processing > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-muted">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                {processing} processing
+              </span>
+            )}
+          </div>
+          <ul className="divide-y divide-line">
+            {documents.map((doc) => (
+              <DocumentRow key={doc.id} doc={doc} onDeleted={removed} />
+            ))}
+          </ul>
+        </Card>
       )}
     </section>
   )
 }
 
-const STATUS_STYLE: Record<DocumentStatus, { label: string; className: string }> = {
-  uploaded: { label: 'Queued', className: 'bg-slate-100 text-slate-700' },
-  processing: { label: 'Processing…', className: 'bg-amber-100 text-amber-800' },
-  ready: { label: 'Ready', className: 'bg-green-100 text-green-800' },
-  failed: { label: 'Failed', className: 'bg-red-100 text-red-800' },
+const STATUS: Record<DocumentStatus, { label: string; className: string; Icon: typeof Clock; spin?: boolean }> = {
+  uploaded: { label: 'Queued', className: 'bg-surface-2 text-muted', Icon: Clock },
+  processing: { label: 'Processing…', className: 'bg-warning-soft text-warning-text', Icon: Loader2, spin: true },
+  ready: { label: 'Ready', className: 'bg-success-soft text-success-text', Icon: CheckCircle2 },
+  failed: { label: 'Failed', className: 'bg-danger-soft text-danger-text', Icon: AlertTriangle },
 }
 
 function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: number) => void }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const status = STATUS_STYLE[doc.status]
+  const status = STATUS[doc.status]
 
   const remove = async () => {
     setBusy(true)
@@ -190,39 +218,49 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
 
   return (
     <li className="px-4 py-3">
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <p className="truncate font-medium text-slate-900">{doc.filename}</p>
-          <p className="text-xs text-slate-500">
-            {formatSize(doc.file_size)} · uploaded {new Date(doc.created_at).toLocaleString()}
+      <div className="flex items-center gap-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-danger-soft text-danger-text" aria-hidden>
+          <FileText className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-fg" title={doc.filename}>
+            {doc.filename}
+          </p>
+          <p className="text-xs text-subtle">
+            {formatSize(doc.file_size)} · {formatDateTime(doc.created_at)}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-3">
-          <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${status.className}`}>{status.label}</span>
-          {confirming ? (
-            <>
-              <button
-                onClick={remove}
-                disabled={busy}
-                className="rounded-md bg-red-600 px-3 py-1 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {busy ? 'Deleting…' : 'Confirm delete'}
-              </button>
-              <button onClick={() => setConfirming(false)} className="text-sm text-slate-600 underline">
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button onClick={() => setConfirming(true)} className="text-sm text-red-700 underline">
-              Delete
-            </button>
-          )}
-        </div>
+        <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ${status.className}`}>
+          <status.Icon className={`h-3.5 w-3.5 ${status.spin ? 'animate-spin' : ''}`} aria-hidden />
+          {status.label}
+        </span>
+        {!confirming && (
+          <button
+            onClick={() => setConfirming(true)}
+            aria-label={`Delete ${doc.filename}`}
+            title="Delete"
+            className={`rounded-lg p-2 text-subtle hover:bg-danger-soft hover:text-danger-text ${focusRing}`}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden />
+          </button>
+        )}
       </div>
-      {doc.status === 'failed' && (
-        <p className="mt-1 text-xs text-red-700">This file could not be read. Delete it and try uploading it again.</p>
+
+      {confirming && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger-text">
+          <span className="mr-auto">Delete this document? Answers will no longer use it.</span>
+          <Button variant="danger" size="sm" loading={busy} onClick={remove}>
+            Confirm delete
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </div>
       )}
-      {error && <p role="alert" className="mt-1 text-xs text-red-700">{error}</p>}
+      {doc.status === 'failed' && (
+        <p className="ml-12 mt-1 text-xs text-danger-text">This file could not be read. Delete it and try uploading it again.</p>
+      )}
+      {error && <p role="alert" className="ml-12 mt-1 text-xs text-danger-text">{error}</p>}
     </li>
   )
 }

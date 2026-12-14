@@ -14,6 +14,9 @@ export interface Workspace {
   name: string
   description: string | null
   created_at: string // ISO date string; JSON has no date type
+  // Filled in by GET /workspaces and GET /workspaces/{id}; 0 after create/rename.
+  document_count: number
+  chat_count: number
 }
 
 // Set by the backend's background processor (app/core/documents/processor.py).

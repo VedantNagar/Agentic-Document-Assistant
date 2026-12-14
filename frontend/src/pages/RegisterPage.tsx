@@ -67,7 +67,7 @@ export function RegisterPage() {
       footer={
         <>
           Already have an account?{' '}
-          <Link to="/login" className="font-medium text-slate-900 underline">
+          <Link to="/login" className="font-medium text-primary-text underline-offset-2 hover:underline">
             Log in
           </Link>
         </>

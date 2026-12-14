@@ -41,7 +41,7 @@ export function LoginPage() {
       footer={
         <>
           No account yet?{' '}
-          <Link to="/register" className="font-medium text-slate-900 underline">
+          <Link to="/register" className="font-medium text-primary-text underline-offset-2 hover:underline">
             Create one
           </Link>
         </>
