@@ -114,6 +114,8 @@ def list_documents(
     documents = (
         db.query(Document)
         .filter(Document.workspace_id == workspace_id)
+        # Newest first, so a just-uploaded document appears at the top.
+        .order_by(Document.created_at.desc())
         .all()
     )
 

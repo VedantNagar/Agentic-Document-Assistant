@@ -3,8 +3,9 @@ import { Link, useParams } from 'react-router'
 import { api } from '../api/client'
 import type { Workspace } from '../api/types'
 import { AppLayout } from '../components/AppLayout'
+import { DocumentsPanel } from '../components/DocumentsPanel'
 
-// One workspace. Step 4 adds documents here, step 5 the chat.
+// One workspace: its documents now, the chat in step 5.
 export function WorkspacePage() {
   const { workspaceId } = useParams()
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
@@ -29,7 +30,7 @@ export function WorkspacePage() {
         <>
           <h1 className="mt-2 text-2xl font-semibold text-slate-900">{workspace.name}</h1>
           {workspace.description && <p className="mt-1 text-slate-600">{workspace.description}</p>}
-          <p className="mt-6 text-slate-500">Documents and chat come in the next steps.</p>
+          <DocumentsPanel workspaceId={workspace.id} />
         </>
       )}
     </AppLayout>
