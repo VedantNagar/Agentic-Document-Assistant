@@ -9,6 +9,13 @@ export interface User {
   profile_image: string | null
 }
 
+export interface Workspace {
+  id: number
+  name: string
+  description: string | null
+  created_at: string // ISO date string; JSON has no date type
+}
+
 export interface TokenResponse {
   access_token: string
   token_type: string

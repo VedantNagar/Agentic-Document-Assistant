@@ -157,6 +157,14 @@ class VectorStore:
         )
 
 
+    def delete_workspace(self, workspace_id: int) -> None:
+        """Remove all vectors of every document in a workspace."""
+
+        self._collection.delete(where={"workspace_id": workspace_id})
+
+        logger.info(f"Deleted vectors for workspace_id={workspace_id}")
+
+
 _store: VectorStore | None = None
 
 

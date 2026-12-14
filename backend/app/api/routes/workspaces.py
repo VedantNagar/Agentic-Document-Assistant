@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, status, HTTPException
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
+from app.core.storage.factory import get_storage
+from app.core.vectorstore.store import get_vector_store
 from app.database.connection import get_db
 from app.database.models.user import User
 from app.database.models.workspace import Workspace
@@ -52,6 +54,8 @@ def get_workspaces(
     workspaces = (
         db.query(Workspace)
         .filter(Workspace.user_id == current_user.id)
+        # Newest first, so a just-created workspace appears at the top.
+        .order_by(Workspace.created_at.desc())
         .all()
     )
 
@@ -145,6 +149,14 @@ def delete_workspace(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found"
         )
+
+    # The database cascade removes document and chat rows, but not the PDF
+    # files or their vectors, which live outside Postgres. Without this, a
+    # deleted workspace's files would pile up on disk forever.
+    storage = get_storage()
+    for document in workspace.documents:
+        storage.delete(document.storage_key)
+    get_vector_store().delete_workspace(workspace_id=workspace.id)
 
     db.delete(workspace)
     db.commit()
