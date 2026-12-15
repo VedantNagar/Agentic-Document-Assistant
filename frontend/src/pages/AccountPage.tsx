@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Camera, KeyRound, Trash2, UserRound, type LucideIcon } from 'lucide-react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import type { User, Workspace } from '../api/types'
 import { useAuth } from '../auth/useAuth'
-import { AppLayout } from '../components/AppLayout'
 import { Avatar } from '../components/Avatar'
 import { focusRing } from '../components/styles'
 import { Button, Card, ErrorMessage, Field, SuccessMessage } from '../components/ui'
@@ -16,15 +15,15 @@ const errorText = (err: unknown, fallback: string) => (err instanceof Error ? er
 
 type SectionId = 'profile' | 'security' | 'delete'
 
-// `short` labels are for the tab bar on phones, where all three must fit.
+// `short` labels are for phones, where all three must fit.
 const SECTIONS: { id: SectionId; label: string; short: string; icon: LucideIcon; danger?: boolean }[] = [
   { id: 'profile', label: 'Profile', short: 'Profile', icon: UserRound },
   { id: 'security', label: 'Password & security', short: 'Security', icon: KeyRound },
   { id: 'delete', label: 'Delete account', short: 'Delete', icon: Trash2, danger: true },
 ]
 
-// Account settings, laid out like most apps' settings: a section menu on the
-// left (tabs across the top on phones) and the chosen section on the right.
+// Account settings, split into tabs like the workspace page. Tabs rather than
+// a side menu: next to the app's sidebar, a second one would be confusing.
 // The section is in the URL (?section=security) so refresh and Back keep it.
 export function AccountPage() {
   const { user } = useAuth()
@@ -36,40 +35,30 @@ export function AccountPage() {
   if (!user) return null // RequireAuth only renders this page once the user is loaded
 
   return (
-    <AppLayout>
-      <nav aria-label="Breadcrumb" className="text-sm text-subtle">
-        <Link to="/" className={`rounded hover:text-fg ${focusRing}`}>
-          ← All workspaces
-        </Link>
-      </nav>
-      <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-fg">Account settings</h1>
+    <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <h1 className="font-serif text-2xl font-semibold tracking-tight text-fg">Account settings</h1>
       <p className="mt-1 text-sm text-muted">Manage your profile, sign-in details and data.</p>
 
-      <div className="mt-8 grid gap-6 md:grid-cols-[14rem_1fr] md:gap-10">
-        {/* overflow-x-auto (phone tabs that scroll sideways) would make the
-            menu its own scroll box and break "sticky", so it's phone-only. */}
-        <nav
-          aria-label="Settings sections"
-          className="-mx-4 overflow-x-auto border-b border-line px-4 md:sticky md:top-20 md:mx-0 md:self-start md:overflow-visible md:border-0 md:px-0"
-        >
-          <ul className="flex gap-1 md:flex-col">
+      <div className="mt-5">
+        <nav aria-label="Settings sections" className="border-b border-line">
+          <ul className="-mb-px flex gap-6">
             {SECTIONS.map(({ id, label, short, icon: Icon, danger }) => {
               const active = id === section
               const tone = active
                 ? danger
-                  ? 'border-danger text-danger-text md:bg-danger-soft'
-                  : 'border-primary text-fg md:bg-primary-soft md:text-primary-text'
-                : `border-transparent md:hover:bg-surface-2 ${danger ? 'text-danger-text' : 'text-muted hover:text-fg'}`
+                  ? 'border-danger text-danger-text'
+                  : 'border-primary text-fg'
+                : `border-transparent ${danger ? 'text-danger-text' : 'text-subtle hover:text-fg'}`
               return (
                 <li key={id}>
                   <button
                     onClick={() => setSearchParams(id === 'profile' ? {} : { section: id })}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex w-full items-center gap-2.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors md:rounded-lg md:border-b-0 ${tone} ${focusRing}`}
+                    className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-1 pb-3 text-sm font-medium transition-colors ${tone} ${focusRing}`}
                   >
                     <Icon className="h-4 w-4" aria-hidden />
-                    <span className="md:hidden">{short}</span>
-                    <span className="hidden md:inline">{label}</span>
+                    <span className="sm:hidden">{short}</span>
+                    <span className="hidden sm:inline">{label}</span>
                   </button>
                 </li>
               )
@@ -77,7 +66,7 @@ export function AccountPage() {
           </ul>
         </nav>
 
-        <div className="min-w-0 space-y-6">
+        <div className="mt-6 space-y-6">
           {section === 'profile' && (
             <>
               <IdentityCard user={user} />
@@ -88,7 +77,7 @@ export function AccountPage() {
           {section === 'delete' && <DeleteAccount />}
         </div>
       </div>
-    </AppLayout>
+    </div>
   )
 }
 

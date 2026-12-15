@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronRight, FileText, MessageSquare } from 'lucide-react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { FileText, MessageSquare } from 'lucide-react'
+import { useParams, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import type { Workspace } from '../api/types'
-import { AppLayout } from '../components/AppLayout'
 import { ChatPanel } from '../components/ChatPanel'
 import { DocumentsPanel } from '../components/DocumentsPanel'
 import { focusRing } from '../components/styles'
@@ -15,6 +14,13 @@ type Tab = 'chat' | 'documents'
 // One workspace: a Chat tab and a Documents tab.
 export function WorkspacePage() {
   const { workspaceId } = useParams()
+  // The sidebar goes straight from one case to another. The key makes React
+  // start fresh each time; otherwise the previous case's name, messages or
+  // half-typed question would linger under the new one.
+  return <WorkspaceView key={workspaceId} workspaceId={workspaceId!} />
+}
+
+function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   useDocumentTitle(workspace?.name)
   const [documentCount, setDocumentCount] = useState(0)
@@ -42,27 +48,21 @@ export function WorkspacePage() {
     }`
 
   return (
-    <AppLayout>
-      <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm text-subtle">
-        <Link to="/" className={`rounded hover:text-fg ${focusRing}`}>
-          ← All workspaces
-        </Link>
-        {workspace && (
-          <>
-            <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-            <span className="truncate text-muted">{workspace.name}</span>
-          </>
-        )}
-      </nav>
-
+    // The chat fills the window exactly, so only the messages scroll and the
+    // question box is always in reach. Documents scroll like a normal page.
+    <div
+      className={`mx-auto flex max-w-7xl flex-col px-4 pt-5 pb-4 sm:px-6 lg:px-8 ${
+        tab === 'chat' ? 'h-[calc(100dvh-3.5rem)] min-h-128 lg:h-dvh' : ''
+      }`}
+    >
       {error && <ErrorMessage className="mt-4">{error}</ErrorMessage>}
       {!workspace && !error && <div className="mt-4 h-10 w-64 animate-pulse rounded-lg bg-surface-2" />}
       {workspace && (
         <>
-          <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-fg">{workspace.name}</h1>
-          {workspace.description && <p className="mt-1 text-muted">{workspace.description}</p>}
+          <h1 className="truncate font-serif text-2xl font-semibold tracking-tight text-fg">{workspace.name}</h1>
+          {workspace.description && <p className="mt-0.5 truncate text-sm text-muted" title={workspace.description}>{workspace.description}</p>}
 
-          <nav className="mt-6 flex gap-6 border-b border-line" role="tablist">
+          <nav className="mt-4 flex shrink-0 gap-6 border-b border-line" role="tablist">
             <button role="tab" aria-selected={tab === 'chat'} onClick={() => setSearchParams({})} className={tabClass('chat')}>
               <MessageSquare className="h-4 w-4" aria-hidden />
               Chat
@@ -81,6 +81,6 @@ export function WorkspacePage() {
           )}
         </>
       )}
-    </AppLayout>
+    </div>
   )
 }

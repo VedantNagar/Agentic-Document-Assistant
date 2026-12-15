@@ -1,58 +1,27 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Briefcase, CalendarDays, FileText, MessageSquare, Pencil, Plus, Search, Trash2 } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import type { Workspace } from '../api/types'
-import { AppLayout } from '../components/AppLayout'
 import { Menu } from '../components/Menu'
+import { Monogram } from '../components/Monogram'
 import { focusRing } from '../components/styles'
 import { Button, Card, ErrorMessage, Input } from '../components/ui'
-import { formatDate, initials, plural } from '../lib/format'
+import { formatDate, plural } from '../lib/format'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
-
-// Tints for the workspace monograms. Each pairs a soft background with a
-// text colour readable on it, in light and dark mode.
-const TINTS = [
-  'bg-blue-500/12 text-blue-700 dark:text-blue-300',
-  'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-  'bg-amber-500/15 text-amber-800 dark:text-amber-300',
-  'bg-rose-500/12 text-rose-700 dark:text-rose-300',
-  'bg-violet-500/12 text-violet-700 dark:text-violet-300',
-  'bg-cyan-500/12 text-cyan-800 dark:text-cyan-300',
-]
-
-// The same name always gets the same colour, so a case is recognisable at a
-// glance across visits, like a contact's avatar.
-function tintFor(name: string): string {
-  let hash = 0
-  for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) | 0
-  return TINTS[Math.abs(hash) % TINTS.length]
-}
+import { useWorkspaces } from '../workspaces/useWorkspaces'
 
 // A workspace is one matter or case: its own documents and chats.
 export function WorkspacesPage() {
-  const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null) // null = still loading
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [creating, setCreating] = useState(false)
+  const { workspaces, error: loadError, added, updated, removed } = useWorkspaces()
   const [query, setQuery] = useState('')
   useDocumentTitle('Workspaces')
 
-  useEffect(() => {
-    api<Workspace[]>('/workspaces')
-      .then(setWorkspaces)
-      .catch((err) => setLoadError(err.message))
-  }, [])
-
-  // After create/rename/delete we update the list we already have instead of
-  // fetching it again: the server's response tells us exactly what changed.
-  const added = (ws: Workspace) => {
-    setWorkspaces((list) => [ws, ...(list ?? [])])
-    setCreating(false)
-  }
-  // Rename returns the workspace without counts; keep the ones we have.
-  const updated = (ws: Workspace) =>
-    setWorkspaces((list) => list?.map((w) => (w.id === ws.id ? { ...ws, document_count: w.document_count, chat_count: w.chat_count } : w)) ?? null)
-  const removed = (id: number) => setWorkspaces((list) => list?.filter((w) => w.id !== id) ?? null)
+  // Whether the create form is open lives in the URL (/?new=1), so the "+" in
+  // the sidebar can open it from any page.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const creating = searchParams.has('new')
+  const setCreating = (open: boolean) => setSearchParams(open ? { new: '1' } : {})
 
   const empty = workspaces?.length === 0
 
@@ -62,10 +31,10 @@ export function WorkspacesPage() {
   const shown = q ? (workspaces ?? []).filter((w) => `${w.name} ${w.description ?? ''}`.toLowerCase().includes(q)) : workspaces
 
   return (
-    <AppLayout>
+    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-serif text-3xl font-semibold tracking-tight text-fg">Workspaces</h1>
+          <h1 className="font-serif text-2xl font-semibold tracking-tight text-fg">Workspaces</h1>
           <p className="mt-1 text-sm text-muted">One workspace per case or matter, with its own documents and chats.</p>
         </div>
         {!creating && !empty && (
@@ -76,12 +45,15 @@ export function WorkspacesPage() {
         )}
       </div>
 
-      {creating && <CreateWorkspaceForm onCreated={added} onCancel={() => setCreating(false)} />}
+      {creating && <CreateWorkspaceForm onCreated={(ws) => {
+            added(ws)
+            setCreating(false)
+          }} onCancel={() => setCreating(false)} />}
 
       {loadError && <ErrorMessage className="mt-6">{loadError}</ErrorMessage>}
 
       {workspaces === null && !loadError && (
-        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Loading workspaces">
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Loading workspaces">
           {[0, 1, 2].map((i) => (
             <div key={i} className="h-40 animate-pulse rounded-xl border border-line bg-surface" />
           ))}
@@ -128,13 +100,13 @@ export function WorkspacesPage() {
       )}
 
       {shown && shown.length > 0 && (
-        <ul className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${workspaces && workspaces.length >= SEARCH_FROM ? 'mt-6' : 'mt-8'}`}>
+        <ul className={`grid gap-4 sm:grid-cols-2 xl:grid-cols-3 ${workspaces && workspaces.length >= SEARCH_FROM ? 'mt-6' : 'mt-8'}`}>
           {shown.map((ws) => (
             <WorkspaceCard key={ws.id} workspace={ws} onUpdated={updated} onDeleted={removed} />
           ))}
         </ul>
       )}
-    </AppLayout>
+    </div>
   )
 }
 
@@ -294,12 +266,7 @@ function WorkspaceCard({
           (after:inset-0), and the menu sits above it (z-10) so it stays usable. */}
       <Card className="group relative flex h-full flex-col p-5 transition-shadow hover:border-primary/40 hover:shadow-md">
         <div className="flex items-start justify-between gap-3">
-          <span
-            aria-hidden
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${tintFor(workspace.name)}`}
-          >
-            {initials(workspace.name)}
-          </span>
+          <Monogram name={workspace.name} />
           {mode === 'view' && (
             <div className="relative z-10">
               <Menu

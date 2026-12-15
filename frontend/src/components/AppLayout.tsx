@@ -1,55 +1,78 @@
-import type { ReactNode } from 'react'
-import { LogOut } from 'lucide-react'
-import { Link } from 'react-router'
+import { useEffect, useRef, useState } from 'react'
+import { Menu as MenuIcon, X } from 'lucide-react'
+import { Link, Outlet } from 'react-router'
 import { useAuth } from '../auth/useAuth'
+import { WorkspacesProvider } from '../workspaces/WorkspacesProvider'
 import { Avatar } from './Avatar'
 import { Brand } from './Brand'
-import { ThemeToggle } from './ThemeToggle'
+import { Sidebar } from './Sidebar'
 import { focusRing } from './styles'
 
-// One width on every page: if the header changed width between pages, the
-// logo and buttons would jump sideways on each navigation.
-const WIDTH = 'max-w-7xl'
-
-// The frame around every logged-in page: top bar with the brand (a link
-// home), theme switch, the user and Log out. Pages only supply their content.
-
-export function AppLayout({ children }: { children: ReactNode }) {
-  const { user, logout } = useAuth()
+// The frame around every logged-in page: a permanent sidebar on wide screens,
+// a slim top bar with a slide-in menu on smaller ones. It is a layout route
+// (see App.tsx): only <Outlet /> changes between pages, so the sidebar keeps
+// its place and scroll position instead of being rebuilt on every click.
+export function AppLayout() {
+  const { user } = useAuth()
+  const [menuOpen, setMenuOpen] = useState(false)
 
   return (
-    <div className="min-h-screen">
-      {/* Sticky so Log out and the way home stay reachable on long pages. */}
-      <header className="sticky top-0 z-30 border-b border-line bg-surface/85 backdrop-blur">
-        <div className={`mx-auto flex h-14 items-center justify-between gap-4 px-4 sm:px-6 ${WIDTH}`}>
-          <Link to="/" aria-label="Legal Research Assistant, all workspaces" className={`rounded-lg ${focusRing}`}>
-            <Brand compact />
+    <WorkspacesProvider>
+      <div className="min-h-dvh lg:flex">
+        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-line bg-surface lg:block">
+          <Sidebar />
+        </aside>
+
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-surface px-3 lg:hidden">
+          <button
+            onClick={() => setMenuOpen(true)}
+            aria-label="Open menu"
+            className={`flex h-10 w-10 items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-fg ${focusRing}`}
+          >
+            <MenuIcon className="h-5 w-5" aria-hidden />
+          </button>
+          <Link to="/" aria-label="Legal Research Assistant, home" className={`rounded-lg ${focusRing}`}>
+            <Brand size="sm" />
           </Link>
-          <div className="flex items-center gap-3">
-            <ThemeToggle />
-            {/* The avatar and name open the account page, as on most sites. */}
-            <Link
-              to="/account"
-              aria-label="Your account"
-              title="Your account"
-              className={`flex items-center gap-2 rounded-full py-0.5 pr-0.5 hover:bg-surface-2 sm:pr-3 ${focusRing}`}
-            >
-              <Avatar user={user} />
-              <span className="hidden max-w-40 truncate text-sm text-muted sm:inline">{user?.name}</span>
-            </Link>
-            <button
-              onClick={logout}
-              aria-label="Log out"
-              title="Log out"
-              className={`flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted hover:bg-surface-2 hover:text-fg ${focusRing}`}
-            >
-              <LogOut className="h-4 w-4" aria-hidden />
-              <span className="hidden md:inline">Log out</span>
-            </button>
-          </div>
-        </div>
-      </header>
-      <main className={`mx-auto px-4 py-8 sm:px-6 ${WIDTH}`}>{children}</main>
-    </div>
+          <Link to="/account" aria-label={`Your account, ${user?.name}`} className={`ml-auto rounded-full ${focusRing}`}>
+            <Avatar user={user} />
+          </Link>
+        </header>
+        {menuOpen && <MenuDrawer onClose={() => setMenuOpen(false)} />}
+
+        <main className="min-w-0 flex-1">
+          <Outlet />
+        </main>
+      </div>
+    </WorkspacesProvider>
+  )
+}
+
+// A native <dialog>: the browser keeps keyboard focus inside it, closes it on
+// Escape and makes the page behind it inactive, all without extra code.
+function MenuDrawer({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal()
+  }, [])
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="Menu"
+      onClose={onClose}
+      onClick={(e) => e.target === dialog.current && onClose()} // a click on the dimmed area
+      className="m-0 h-dvh max-h-none w-72 max-w-[85vw] border-r border-line bg-surface text-fg backdrop:bg-black/50"
+    >
+      <button
+        onClick={onClose}
+        aria-label="Close menu"
+        className={`absolute right-2 top-3.5 flex h-9 w-9 items-center justify-center rounded-lg text-subtle hover:bg-surface-2 hover:text-fg ${focusRing}`}
+      >
+        <X className="h-4 w-4" aria-hidden />
+      </button>
+      <Sidebar onNavigate={onClose} />
+    </dialog>
   )
 }

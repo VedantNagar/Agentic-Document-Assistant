@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
+import { Brand } from '../components/Brand'
 import { useAuth } from './useAuth'
 
 // Wraps private pages. Not logged in → go to /login, remembering where the
@@ -10,7 +11,11 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center text-muted">Loading…</div>
+    return (
+      <div role="status" aria-label="Loading" className="flex min-h-dvh animate-pulse items-center justify-center">
+        <Brand size="lg" />
+      </div>
+    )
   }
   if (!user) {
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />

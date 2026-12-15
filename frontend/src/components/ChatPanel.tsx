@@ -185,22 +185,22 @@ export function ChatPanel({
   const showEmpty = !loadingMessages && messages.length === 0 && !sending
 
   return (
-    <div className="mt-6 grid gap-4 md:grid-cols-[16rem_1fr]">
+    <div className="mt-4 grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
       {/* Chat list: a sidebar on wide screens, a dropdown on phones. */}
-      <aside className="hidden flex-col gap-3 md:flex">
+      <aside className="hidden min-h-0 flex-col gap-3 md:flex">
         <Button variant="secondary" onClick={() => selectChat(null)} className="w-full">
           <Plus className="h-4 w-4" aria-hidden />
           New chat
         </Button>
         {chats.length > 0 && <p className="px-1 text-xs font-medium uppercase tracking-wide text-subtle">Chats</p>}
-        <ul className="space-y-0.5" aria-label="Chats">
+        <ul className="-mx-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1" aria-label="Chats">
           {chats.map((c) => (
             <ChatListItem key={c.id} workspaceId={workspaceId} chat={c} active={c.id === chatId} onOpen={selectChat} onDeleted={deleted} />
           ))}
         </ul>
       </aside>
 
-      <section className="flex h-[calc(100vh-18rem)] min-h-112 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
         <div className="flex items-center gap-2 border-b border-line p-2 md:hidden">
           <select
             aria-label="Switch chat"
