@@ -8,16 +8,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(() => tokenStore.get() !== null)
 
+  const [unreachable, setUnreachable] = useState(false)
+
   // On page load, a saved token may be expired, so ask the backend who it belongs to.
-  useEffect(() => {
+  const check = useCallback(() => {
     if (!tokenStore.get()) return
     api<User>('/auth/me')
-      .then(setUser)
-      // A rejected token was already cleared by the API client. Any other failure
-      // (offline, server restarting) says nothing about the token, so keep it.
-      .catch(() => {})
+      .then((u) => {
+        setUser(u)
+        setUnreachable(false)
+      })
+      // A rejected token was already cleared by the API client. If it is still
+      // here, the failure (offline, server restarting) says nothing about it.
+      .catch(() => setUnreachable(tokenStore.get() !== null))
       .finally(() => setLoading(false))
   }, [])
+
+  useEffect(check, [check])
+
+  const retry = useCallback(() => {
+    setLoading(true)
+    check()
+  }, [check])
 
   // Any API call that gets a 401 later (token expired mid-session) logs us out.
   useEffect(() => {
@@ -33,6 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
     tokenStore.set(access_token)
     setUser(await api<User>('/auth/me'))
+    setUnreachable(false)
   }, [])
 
   const register = useCallback(
@@ -53,7 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, updateUser: setUser }}>
+    <AuthContext.Provider value={{ user, loading, unreachable, retry, login, register, logout, updateUser: setUser }}>
       {children}
     </AuthContext.Provider>
   )

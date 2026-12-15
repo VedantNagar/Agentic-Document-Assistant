@@ -9,6 +9,10 @@ export interface AuthState {
   // True only while we check a saved token on page load. Without it, a
   // logged-in user would flash the login page before /auth/me answers.
   loading: boolean
+  // True when the saved login could not be checked because the server didn't
+  // answer. That is not "logged out", so it gets its own screen.
+  unreachable: boolean
+  retry: () => void
   login: (email: string, password: string) => Promise<void>
   register: (name: string, email: string, password: string, inviteCode?: string) => Promise<void>
   logout: () => void

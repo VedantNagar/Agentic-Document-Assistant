@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCloud, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import { api } from '../api/client'
 import type { DocumentInfo, DocumentStatus } from '../api/types'
 import { formatDateTime, formatSize, plural } from '../lib/format'
@@ -27,7 +28,15 @@ interface UploadItem {
   error: string | null // null while uploading
 }
 
-export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: number; onCountChange?: (n: number) => void }) {
+export function DocumentsPanel({
+  workspaceId,
+  onChange,
+  onFilesDropped,
+}: {
+  workspaceId: number
+  onChange: (count: number, reading: number) => void
+  onFilesDropped: () => void
+}) {
   const [documents, setDocuments] = useState<DocumentInfo[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [uploads, setUploads] = useState<UploadItem[]>([])
@@ -56,17 +65,19 @@ export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: nu
     load()
   }, [load])
 
-  // Keep the tab's document count in step with this list.
+  // Tell the page how many documents there are, and how many are still being
+  // read: the tab shows the first, the chat warns about the second.
   const count = documents?.length
+  const processing = documents?.filter((d) => isPending(d.status)).length ?? 0
   useEffect(() => {
-    if (count !== undefined) onCountChange?.(count)
-  }, [count, onCountChange])
+    if (count !== undefined) onChange(count, processing)
+  }, [count, processing, onChange])
 
   // Processing runs in the background on the server, so the upload request
   // returns before the document is searchable. While any document is still
   // pending we re-fetch the list every 2 s; once all are ready or failed the
   // interval is cleared and no more requests are made.
-  const anyPending = documents?.some((d) => isPending(d.status)) ?? false
+  const anyPending = processing > 0
   useEffect(() => {
     if (!anyPending) return
     const timer = setInterval(load, POLL_MS)
@@ -96,31 +107,73 @@ export function DocumentsPanel({ workspaceId, onCountChange }: { workspaceId: nu
     }
   }
 
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault() // otherwise the browser opens the PDF itself
-    setDragging(false)
-    uploadFiles(Array.from(e.dataTransfer.files))
-  }
+  // Files can be dropped anywhere on the page, on either tab. Dropping one
+  // slightly beside a box would otherwise make the browser leave the app and
+  // open the PDF itself. The ref gives the listeners the current function
+  // without adding and removing them on every redraw.
+  const onDropFiles = useRef<(files: File[]) => void>(() => {})
+  useEffect(() => {
+    onDropFiles.current = (files) => {
+      onFilesDropped()
+      uploadFiles(files)
+    }
+  })
+  useEffect(() => {
+    // Dragging selected text also fires these events; only files matter.
+    const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') ?? false
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setDragging(true)
+    }
+    const leave = (e: DragEvent) => {
+      if (e.relatedTarget === null) setDragging(false) // left the window, not just an element
+    }
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setDragging(false)
+      onDropFiles.current(Array.from(e.dataTransfer?.files ?? []))
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
+    }
+  }, [])
+
+  // Closing or refreshing the page cancels an upload, so let the browser ask first.
+  const uploading = uploads.some((u) => u.error === null)
+  useEffect(() => {
+    if (!uploading) return
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', ask)
+    return () => window.removeEventListener('beforeunload', ask)
+  }, [uploading])
 
   const removed = (id: number) => {
     changes.current++
     setDocuments((list) => list?.filter((d) => d.id !== id) ?? null)
   }
-  const processing = documents?.filter((d) => isPending(d.status)).length ?? 0
 
   return (
     <section className="mt-6 space-y-6">
-      <div
-        onDragOver={(e) => {
-          e.preventDefault()
-          setDragging(true)
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={onDrop}
-        className={`flex flex-col items-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
-          dragging ? 'border-primary bg-primary-soft' : 'border-line bg-surface'
-        }`}
-      >
+      {dragging &&
+        // Drawn over the whole page (a portal, as the tab itself may be hidden).
+        createPortal(
+          <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 p-6">
+            <p className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-primary-soft px-8 py-6 text-lg font-medium text-primary-text">
+              <UploadCloud className="h-6 w-6" aria-hidden />
+              Drop PDFs to add them to this workspace
+            </p>
+          </div>,
+          document.body,
+        )}
+
+      <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-line bg-surface px-6 py-10 text-center">
         <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-primary-text">
           <UploadCloud className="h-6 w-6" aria-hidden />
         </span>

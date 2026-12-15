@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowUp, Check, Copy, ExternalLink, FileText, MessageSquare, Plus, Scale, Sparkles, Trash2, Upload } from 'lucide-react'
-import Markdown from 'react-markdown'
+import { ArrowUp, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Plus, Scale, Sparkles, Trash2, Upload } from 'lucide-react'
+import Markdown, { type Components } from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
-import { api, apiEvents } from '../api/client'
+import { api, apiEvents, ApiError } from '../api/client'
 import type { AnswerEvent, Chat, Message, Source } from '../api/types'
 import { cleanExcerpt } from '../lib/excerpt'
-import { formatDate } from '../lib/format'
+import { formatDate, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
 import { focusRing } from './styles'
 import { Button, ErrorMessage } from './ui'
@@ -54,11 +54,15 @@ function isAwaitingAnswer(messages: Message[]): boolean {
 
 export function ChatPanel({
   workspaceId,
+  visible,
   documentCount,
+  readingCount,
   onGoToDocuments,
 }: {
   workspaceId: number
+  visible: boolean // false while the Documents tab is open
   documentCount: number
+  readingCount: number // uploaded, but not searchable yet
   onGoToDocuments: () => void
 }) {
   const [chats, setChats] = useState<Chat[]>([])
@@ -66,6 +70,8 @@ export function ChatPanel({
   const [input, setInput] = useState('')
   const [writing, setWriting] = useState<Writing | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [failedChatId, setFailedChatId] = useState<number | null>(null) // could not be loaded
+  const [announcement, setAnnouncement] = useState('') // for screen readers
   const bottom = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
@@ -87,11 +93,12 @@ export function ChatPanel({
   const selectChat = useCallback(
     (id: number | null) => {
       setError(null)
-      setSearchParams((params) => {
-        if (id === null) params.delete('chat')
-        else params.set('chat', String(id))
-        return params
-      })
+      // Read the address bar rather than what was true when this function was
+      // made: send() calls it after a wait, and the tab may have changed.
+      const params = new URLSearchParams(window.location.search)
+      if (id === null) params.delete('chat')
+      else params.set('chat', String(id))
+      setSearchParams(params)
     },
     [setSearchParams],
   )
@@ -116,7 +123,7 @@ export function ChatPanel({
   const heldChatId = conversation.chatId
   const lastAnswer = useRef<Message | null>(null)
   useEffect(() => {
-    if (chatId === null || chatId === heldChatId) return
+    if (chatId === null || chatId === heldChatId || chatId === failedChatId) return
     let stale = false // set if the user opens another chat before this answers
     api<Message[]>(`/workspaces/${workspaceId}/chats/${chatId}/messages`)
       .then((msgs) => {
@@ -127,11 +134,21 @@ export function ChatPanel({
         const missing = answer?.chat_id === chatId && !msgs.some((m) => m.id === answer.id)
         setConversation({ chatId, messages: missing ? [...msgs, answer] : msgs })
       })
-      .catch((err) => !stale && setError(err.message))
+      .catch((err) => {
+        if (stale) return
+        // An old link to a deleted chat (404), or a mistyped id (422).
+        if (err instanceof ApiError && [404, 422].includes(err.status)) {
+          selectChat(null)
+          setError('That chat no longer exists. You can start a new one.')
+        } else {
+          setFailedChatId(chatId)
+          setError(err.message)
+        }
+      })
     return () => {
       stale = true
     }
-  }, [chatId, heldChatId, workspaceId])
+  }, [chatId, heldChatId, workspaceId, failedChatId, selectChat])
 
   // Set when an answer arrives, so the next scroll goes to its start.
   const newAnswerId = useRef<number | null>(null)
@@ -167,7 +184,14 @@ export function ChatPanel({
   // Keep the newest message in view. A new answer is scrolled to its *start*:
   // legal answers are often longer than the screen, and jumping to the end
   // would make the reader scroll back up to find where it begins.
+  const scrollNeeded = useRef(false)
   useEffect(() => {
+    scrollNeeded.current = true
+  }, [messages, writingHere, recovering])
+  useEffect(() => {
+    // A hidden tab can't be scrolled; it is done when the user comes back.
+    if (!visible || !scrollNeeded.current) return
+    scrollNeeded.current = false
     const answer = newAnswerId.current !== null ? document.getElementById(`answer-${newAnswerId.current}`) : null
     newAnswerId.current = null
     const leaveAlone = answer !== null && readerScrolled()
@@ -175,16 +199,16 @@ export function ChatPanel({
     if (leaveAlone) return
     if (answer) answer.scrollIntoView({ block: 'start' })
     else bottom.current?.scrollIntoView({ block: 'end' })
-  }, [messages, writingHere, recovering])
+  }, [messages, writingHere, recovering, visible])
 
   // While it is being written: follow the text down until the answer's start
   // reaches the top, then stay there, so the lines being read don't move.
   useEffect(() => {
     if (!draft) followedTo.current = null // finished, or starting over
-    if (!draft || readerScrolled()) return
+    if (!draft || !visible || readerScrolled()) return
     document.getElementById(DRAFT_ID)?.scrollIntoView({ block: 'start' })
     followedTo.current = scroller.current?.scrollTop ?? null
-  }, [draft])
+  }, [draft, visible])
 
   // Grow the text box with its content (up to ~8 lines), then scroll inside it.
   useEffect(() => {
@@ -194,11 +218,21 @@ export function ChatPanel({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`
   }, [input])
 
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
   const send = async (text: string) => {
     const question = text.trim()
-    if (!question || sending) return
+    // Not before the earlier messages are here: they would go missing.
+    if (!question || sending || loadingMessages) return
     setError(null)
     setWriting({ chatId, text: '' })
+    setAnnouncement('Writing an answer.')
     setInput('')
 
     // Show the question immediately; a negative id marks it as not yet saved.
@@ -224,7 +258,8 @@ export function ChatPanel({
         const newId = id
         setConversation((c) => (c.chatId === null ? { ...c, chatId: newId } : c))
         setWriting({ chatId: newId, text: '' })
-        selectChat(newId)
+        // Unless the user has meanwhile left this workspace or opened another chat.
+        if (mounted.current && !new URLSearchParams(window.location.search).has('chat')) selectChat(newId)
       }
 
       let text = ''
@@ -238,6 +273,7 @@ export function ChatPanel({
           const answer = event.message
           newAnswerId.current = answer.id
           lastAnswer.current = answer
+          setAnnouncement('The answer is ready.')
           updateMessages(id, (m) => (m.some((x) => x.id === answer.id) ? m : [...m, answer]))
           loadChats() // the backend titles a chat after its first question
         } else {
@@ -257,6 +293,7 @@ export function ChatPanel({
       updateMessages(id, (m) => (m.at(-1)?.role === 'user' ? m.slice(0, -1) : m))
       // Unless they already started typing the next question meanwhile.
       setInput((current) => (current.trim() ? current : question))
+      setAnnouncement('') // the error message is announced by itself
       setError(err instanceof Error ? err.message : 'Could not get an answer.')
     } finally {
       clearTimeout(redraw)
@@ -277,7 +314,17 @@ export function ChatPanel({
     }
   }
 
-  const deleted = (id: number) => {
+  const deleteChat = async (id: number) => {
+    setError(null)
+    try {
+      await api<void>(`/workspaces/${workspaceId}/chats/${id}`, { method: 'DELETE' })
+    } catch (err) {
+      // 404 = already deleted, e.g. in another browser tab: the same result.
+      if (!(err instanceof ApiError && err.status === 404)) {
+        setError(err instanceof Error ? err.message : 'Could not delete the chat.')
+        return
+      }
+    }
     setChats((list) => list.filter((c) => c.id !== id))
     if (id === chatId) selectChat(null)
   }
@@ -295,34 +342,33 @@ export function ChatPanel({
         {chats.length > 0 && <p className="px-1 text-xs font-medium uppercase tracking-wide text-subtle">Chats</p>}
         <ul className="-mx-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1" aria-label="Chats">
           {chats.map((c) => (
-            <ChatListItem key={c.id} workspaceId={workspaceId} chat={c} active={c.id === chatId} onOpen={selectChat} onDeleted={deleted} />
+            <ChatListItem key={c.id} chat={c} active={c.id === chatId} onOpen={selectChat} onDelete={deleteChat} />
           ))}
         </ul>
       </aside>
 
       <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
-        <div className="flex items-center gap-2 border-b border-line p-2 md:hidden">
-          <select
-            aria-label="Switch chat"
-            value={chatId ?? ''}
-            onChange={(e) => selectChat(e.target.value ? Number(e.target.value) : null)}
-            className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-fg"
-          >
-            <option value="">New chat</option>
-            {chats.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title}
-              </option>
-            ))}
-          </select>
-          <Button variant="secondary" size="sm" onClick={() => selectChat(null)} aria-label="Start a new chat">
-            <Plus className="h-4 w-4" aria-hidden />
-          </Button>
-        </div>
+        {/* The key resets a "Delete this chat?" question when the chat changes. */}
+        <PhoneChatBar key={chatId} chats={chats} chatId={chatId} onSelect={selectChat} onDelete={deleteChat} />
 
         <div ref={scroller} className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
           <div className="mx-auto max-w-3xl space-y-6">
-            {loadingMessages && (
+            {loadingMessages && chatId === failedChatId && (
+              <div className="pt-10 text-center">
+                <p className="text-sm text-muted">This chat could not be loaded.</p>
+                <Button
+                  variant="secondary"
+                  className="mt-4"
+                  onClick={() => {
+                    setError(null)
+                    setFailedChatId(null)
+                  }}
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+            {loadingMessages && chatId !== failedChatId && (
               <div className="space-y-3" aria-label="Loading messages">
                 <div className="ml-auto h-10 w-1/2 animate-pulse rounded-2xl bg-surface-2" />
                 <div className="h-24 w-3/4 animate-pulse rounded-2xl bg-surface-2" />
@@ -354,7 +400,16 @@ export function ChatPanel({
 
         <div className="border-t border-line bg-surface p-3 sm:px-8 sm:py-4">
           <div className="mx-auto max-w-3xl">
+            <p role="status" className="sr-only">
+              {announcement}
+            </p>
             {error && <ErrorMessage className="mb-2">{error}</ErrorMessage>}
+            {readingCount > 0 && (
+              <p className="mb-2 flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning-text">
+                <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden />
+                {plural(readingCount, 'document')} still being read. Answers will include {readingCount === 1 ? 'it' : 'them'} once ready.
+              </p>
+            )}
             <form
               onSubmit={onSubmit}
               className="flex items-end gap-2 rounded-xl border border-line bg-canvas p-2 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25"
@@ -368,13 +423,13 @@ export function ChatPanel({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
-                className="max-h-50 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-fg placeholder:text-subtle focus:outline-none disabled:opacity-60"
+                className="max-h-50 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-fg pointer-coarse:text-base placeholder:text-subtle focus:outline-none disabled:opacity-60"
               />
               <button
                 type="submit"
                 aria-label="Send"
                 title="Send"
-                disabled={sending || !input.trim()}
+                disabled={sending || loadingMessages || !input.trim()}
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-40 ${focusRing}`}
               >
                 <ArrowUp className="h-4 w-4" aria-hidden />
@@ -442,29 +497,77 @@ function EmptyChat({
   )
 }
 
-function ChatListItem({
-  workspaceId,
-  chat,
-  active,
-  onOpen,
-  onDeleted,
+// Phones have no room for the chat list, so it becomes a dropdown with the
+// same actions next to it.
+function PhoneChatBar({
+  chats,
+  chatId,
+  onSelect,
+  onDelete,
 }: {
-  workspaceId: number
-  chat: Chat
-  active: boolean
-  onOpen: (id: number) => void
-  onDeleted: (id: number) => void
+  chats: Chat[]
+  chatId: number | null
+  onSelect: (id: number | null) => void
+  onDelete: (id: number) => Promise<void>
 }) {
   const [confirming, setConfirming] = useState(false)
 
-  const remove = async () => {
-    try {
-      await api<void>(`/workspaces/${workspaceId}/chats/${chat.id}`, { method: 'DELETE' })
-      onDeleted(chat.id)
-    } catch {
-      setConfirming(false) // leave it in the list; the user can try again
-    }
+  if (confirming && chatId !== null) {
+    return (
+      <div className="flex items-center gap-2 border-b border-line bg-danger-soft p-2 pl-4 text-sm text-danger-text md:hidden">
+        <span className="mr-auto">Delete this chat?</span>
+        <Button variant="danger" size="sm" onClick={() => onDelete(chatId).then(() => setConfirming(false))}>
+          Delete
+        </Button>
+        <Button variant="secondary" size="sm" onClick={() => setConfirming(false)}>
+          Cancel
+        </Button>
+      </div>
+    )
   }
+
+  return (
+    <div className="flex items-center gap-2 border-b border-line p-2 md:hidden">
+      <select
+        aria-label="Switch chat"
+        value={chatId ?? ''}
+        onChange={(e) => onSelect(e.target.value ? Number(e.target.value) : null)}
+        className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-fg pointer-coarse:text-base"
+      >
+        <option value="">New chat</option>
+        {chats.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.title}
+          </option>
+        ))}
+      </select>
+      {chatId !== null && (
+        <Button variant="secondary" size="sm" onClick={() => setConfirming(true)} aria-label="Delete this chat">
+          <Trash2 className="h-4 w-4" aria-hidden />
+        </Button>
+      )}
+      <Button variant="secondary" size="sm" onClick={() => onSelect(null)} aria-label="Start a new chat">
+        <Plus className="h-4 w-4" aria-hidden />
+      </Button>
+    </div>
+  )
+}
+
+function ChatListItem({
+  chat,
+  active,
+  onOpen,
+  onDelete,
+}: {
+  chat: Chat
+  active: boolean
+  onOpen: (id: number) => void
+  onDelete: (id: number) => Promise<void>
+}) {
+  const [confirming, setConfirming] = useState(false)
+
+  // If it fails the chat stays in the list; the panel shows why.
+  const remove = () => onDelete(chat.id).then(() => setConfirming(false))
 
   if (confirming) {
     return (
@@ -500,7 +603,7 @@ function ChatListItem({
         onClick={() => setConfirming(true)}
         aria-label={`Delete chat ${chat.title}`}
         title="Delete chat"
-        className={`mr-1 rounded p-1.5 text-subtle opacity-0 hover:text-danger-text group-hover:opacity-100 focus:opacity-100 ${focusRing}`}
+        className={`mr-1 rounded p-1.5 text-subtle [@media(hover:hover)]:opacity-0 hover:text-danger-text group-hover:opacity-100 focus:opacity-100 ${focusRing}`}
       >
         <Trash2 className="h-3.5 w-3.5" aria-hidden />
       </button>
@@ -530,12 +633,27 @@ function Waiting({ children, className = '' }: { children: string; className?: s
   )
 }
 
+// A wide table scrolls inside its own box instead of pushing the whole chat
+// sideways on a phone. Links open in a new tab, so the chat stays open.
+const MARKDOWN: Components = {
+  table: ({ children }) => (
+    <div className="overflow-x-auto">
+      <table>{children}</table>
+    </div>
+  ),
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ),
+}
+
 // react-markdown never renders raw HTML from the answer, so a model reply
 // can't inject scripts into the page.
 function AnswerText({ text }: { text: string }) {
   return (
-    <div className="prose prose-sm max-w-none">
-      <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+    <div className="prose prose-sm max-w-none wrap-break-word">
+      <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN}>{text}</Markdown>
     </div>
   )
 }
@@ -543,7 +661,7 @@ function AnswerText({ text }: { text: string }) {
 function UserMessage({ text }: { text: string }) {
   return (
     <div className="flex justify-end">
-      <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-on-primary">{text}</p>
+      <p className="max-w-[85%] whitespace-pre-wrap wrap-break-word rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-on-primary">{text}</p>
     </div>
   )
 }

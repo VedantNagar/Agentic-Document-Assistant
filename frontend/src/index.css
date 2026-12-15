@@ -84,6 +84,18 @@ body {
   @apply bg-canvas text-fg antialiased;
 }
 
+/* Some people get dizzy from movement and switch it off in their system
+   settings: keep the spinners and dots, but still. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* Markdown answers use the same tokens, so they switch theme with the rest. */
 .prose {
   --tw-prose-body: var(--fg);

@@ -24,12 +24,28 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   useDocumentTitle(workspace?.name)
   const [documentCount, setDocumentCount] = useState(0)
+  const [readingCount, setReadingCount] = useState(0) // documents not searchable yet
   const [error, setError] = useState<string | null>(null)
 
   // The tab is part of the URL (?tab=documents) so refresh and Back keep it.
   const [searchParams, setSearchParams] = useSearchParams()
   const tab: Tab = searchParams.get('tab') === 'documents' ? 'documents' : 'chat'
-  const showDocuments = useCallback(() => setSearchParams({ tab: 'documents' }), [setSearchParams])
+  // Only "tab" changes: ?chat=12 stays, so coming back reopens the same chat.
+  const showTab = useCallback(
+    (t: Tab) =>
+      setSearchParams((params) => {
+        if (t === 'documents') params.set('tab', t)
+        else params.delete('tab')
+        return params
+      }),
+    [setSearchParams],
+  )
+  const showDocuments = useCallback(() => showTab('documents'), [showTab])
+
+  const onDocumentsChange = useCallback((count: number, reading: number) => {
+    setDocumentCount(count)
+    setReadingCount(reading)
+  }, [])
 
   useEffect(() => {
     // The backend answers 404 for a workspace that isn't ours, so a user
@@ -63,7 +79,7 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           {workspace.description && <p className="mt-0.5 truncate text-sm text-muted" title={workspace.description}>{workspace.description}</p>}
 
           <nav className="mt-4 flex shrink-0 gap-6 border-b border-line" role="tablist">
-            <button role="tab" aria-selected={tab === 'chat'} onClick={() => setSearchParams({})} className={tabClass('chat')}>
+            <button role="tab" aria-selected={tab === 'chat'} onClick={() => showTab('chat')} className={tabClass('chat')}>
               <MessageSquare className="h-4 w-4" aria-hidden />
               Chat
             </button>
@@ -74,11 +90,21 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
             </button>
           </nav>
 
-          {tab === 'chat' ? (
-            <ChatPanel workspaceId={workspace.id} documentCount={documentCount} onGoToDocuments={showDocuments} />
-          ) : (
-            <DocumentsPanel workspaceId={workspace.id} onCountChange={setDocumentCount} />
-          )}
+          {/* Both tabs stay in the page and the closed one is only hidden.
+              Removing it would throw away a half-typed question, the answer
+              being written, or the progress and errors of an upload. */}
+          <div role="tabpanel" aria-label="Chat" className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            <ChatPanel
+              workspaceId={workspace.id}
+              visible={tab === 'chat'}
+              documentCount={documentCount}
+              readingCount={readingCount}
+              onGoToDocuments={showDocuments}
+            />
+          </div>
+          <div role="tabpanel" aria-label="Documents" className={tab === 'documents' ? '' : 'hidden'}>
+            <DocumentsPanel workspaceId={workspace.id} onChange={onDocumentsChange} onFilesDropped={showDocuments} />
+          </div>
         </>
       )}
     </div>
