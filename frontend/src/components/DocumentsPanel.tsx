@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCloud, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { api } from '../api/client'
+import { api, apiUpload } from '../api/client'
 import type { DocumentInfo, DocumentStatus } from '../api/types'
 import { formatDateTime, formatSize, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
@@ -25,7 +25,8 @@ function rejectReason(file: File): string | null {
 interface UploadItem {
   key: string
   name: string
-  error: string | null // null while uploading
+  progress: number | null // percent sent; null = waiting for its turn
+  error: string | null
 }
 
 export function DocumentsPanel({
@@ -84,26 +85,32 @@ export function DocumentsPanel({
     return () => clearInterval(timer)
   }, [anyPending, load])
 
-  const uploadFiles = async (files: File[]) => {
-    // One at a time: a lawyer dropping 20 PDFs shouldn't start 20 parallel
-    // uploads and OCR jobs on a small server.
-    for (const file of files) {
-      const key = `${file.name}-${file.size}-${Date.now()}`
-      const reason = rejectReason(file)
-      setUploads((u) => [...u, { key, name: file.name, error: reason }])
-      if (reason) continue
+  const updateUpload = (key: string, change: Partial<UploadItem>) =>
+    setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...change } : u)))
 
-      const form = new FormData()
-      form.append('file', file)
-      try {
-        const doc = await api<DocumentInfo>(`/workspaces/${workspaceId}/documents`, { method: 'POST', body: form })
-        changes.current++
-        setDocuments((list) => [doc, ...(list ?? [])])
-        setUploads((u) => u.filter((x) => x.key !== key)) // now shown in the list itself
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Upload failed.'
-        setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: message } : x)))
-      }
+  const uploadFile = async (file: File, key: string) => {
+    updateUpload(key, { progress: 0 })
+    const form = new FormData()
+    form.append('file', file)
+    try {
+      const doc = await apiUpload<DocumentInfo>(`/workspaces/${workspaceId}/documents`, form, (progress) => updateUpload(key, { progress }))
+      changes.current++
+      setDocuments((list) => [doc, ...(list ?? [])])
+      setUploads((list) => list.filter((u) => u.key !== key)) // now shown in the list itself
+    } catch (err) {
+      updateUpload(key, { error: err instanceof Error ? err.message : 'Upload failed.' })
+    }
+  }
+
+  // One at a time, also when more files are added meanwhile: a lawyer dropping
+  // 20 PDFs shouldn't start 20 parallel uploads and OCR jobs on a small
+  // server. Each file waits for the one before it.
+  const queue = useRef(Promise.resolve())
+  const uploadFiles = (files: File[]) => {
+    const items = files.map((file) => ({ file, key: crypto.getRandomValues(new Uint32Array(2)).join('-'), error: rejectReason(file) }))
+    setUploads((list) => [...list, ...items.map(({ file, key, error }) => ({ key, name: file.name, progress: null, error }))])
+    for (const { file, key, error } of items) {
+      if (!error) queue.current = queue.current.then(() => uploadFile(file, key))
     }
   }
 
@@ -218,10 +225,7 @@ export function DocumentsPanel({
                   </button>
                 </>
               ) : (
-                <span className="inline-flex items-center gap-1.5 text-muted">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                  Uploading…
-                </span>
+                <UploadProgress name={u.name} progress={u.progress} />
               )}
             </li>
           ))}
@@ -253,6 +257,26 @@ export function DocumentsPanel({
         </Card>
       )}
     </section>
+  )
+}
+
+function UploadProgress({ name, progress }: { name: string; progress: number | null }) {
+  if (progress === null) return <span className="text-subtle">Waiting…</span>
+  return (
+    <span className="flex shrink-0 items-center gap-3 text-muted">
+      <span
+        role="progressbar"
+        aria-label={`Uploading ${name}`}
+        aria-valuenow={progress}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-2 sm:w-40"
+      >
+        <span className="block h-full rounded-full bg-primary transition-[width]" style={{ width: `${progress}%` }} />
+      </span>
+      {/* Everything is sent, but the server still has to check and store it. */}
+      <span className="w-28 text-right tabular-nums">{progress < 100 ? `Uploading ${progress}%` : 'Saving…'}</span>
+    </span>
   )
 }
 

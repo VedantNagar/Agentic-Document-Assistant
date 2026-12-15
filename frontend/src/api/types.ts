@@ -63,7 +63,8 @@ export interface Message {
 export type AnswerEvent =
   | { type: 'text'; text: string } // the next piece of the answer
   | { type: 'restart' } // the model broke down; another one starts over
-  | { type: 'done'; message: Message } // the complete, saved answer
+  | { type: 'done'; message: Message } // the saved answer
+  | { type: 'stopped' } // stopped before any text; the question was removed
   | { type: 'error'; detail: string } // no answer; the question was removed
 
 export interface TokenResponse {

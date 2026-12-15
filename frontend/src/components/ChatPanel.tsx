@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowUp, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Plus, Scale, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowUp, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Pencil, Plus, Scale, Sparkles, Square, Trash2, Upload } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
@@ -9,7 +9,7 @@ import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
 import { focusRing } from './styles'
-import { Button, ErrorMessage } from './ui'
+import { Button, ErrorMessage, Input } from './ui'
 
 const MAX_QUESTION = 4000 // Same limit as the backend's MessageRequest.
 
@@ -32,6 +32,7 @@ interface Conversation {
 interface Writing {
   chatId: number | null
   text: string
+  stopping?: boolean // Stop was pressed; waiting for the backend to confirm
 }
 
 // Fast models send hundreds of pieces a second. Redrawing the answer for each
@@ -248,6 +249,14 @@ export function ChatPanel({
     setConversation({ chatId, messages: [...messages, pending] })
 
     let id = chatId
+    // The backend discards an unanswered question, so we do too, and give the
+    // text back so the user can simply press Send again. It is the last
+    // message, also when the chat was reloaded and it has its saved id.
+    const giveBack = () => {
+      updateMessages(id, (m) => (m.at(-1)?.role === 'user' ? m.slice(0, -1) : m))
+      // Unless they already started typing the next question meanwhile.
+      setInput((current) => (current.trim() ? current : question))
+    }
     let redraw: ReturnType<typeof setTimeout> | undefined
     try {
       // No chat open yet: create one on the first question, so clicking
@@ -269,6 +278,11 @@ export function ChatPanel({
       })
       for await (const event of events) {
         if (event.type === 'error') throw new Error(event.detail)
+        if (event.type === 'stopped') {
+          giveBack()
+          setAnnouncement('Stopped.')
+          break
+        }
         if (event.type === 'done') {
           const answer = event.message
           newAnswerId.current = answer.id
@@ -280,25 +294,39 @@ export function ChatPanel({
           text = event.type === 'text' ? text + event.text : ''
           redraw ??= setTimeout(() => {
             redraw = undefined
-            setWriting({ chatId: id, text })
+            setWriting((w) => ({ chatId: id, text, stopping: w?.stopping }))
           }, REDRAW_MS)
         }
       }
       // No "done" event = the connection dropped. The backend still completes
       // and saves the answer, so keep the question; "recovering" fetches it.
     } catch (err) {
-      // The backend discards an unanswered question, so we do too, and give
-      // the text back so the user can simply press Send again. It is the last
-      // message, also when the chat was reloaded and it has its saved id.
-      updateMessages(id, (m) => (m.at(-1)?.role === 'user' ? m.slice(0, -1) : m))
-      // Unless they already started typing the next question meanwhile.
-      setInput((current) => (current.trim() ? current : question))
+      giveBack()
       setAnnouncement('') // the error message is announced by itself
       setError(err instanceof Error ? err.message : 'Could not get an answer.')
     } finally {
       clearTimeout(redraw)
       setWriting(null)
     }
+  }
+
+  // The backend keeps the text so far and then ends the stream as usual, so
+  // there is nothing more to do here once it has agreed.
+  const stop = async () => {
+    if (!writing || writing.chatId === null) return
+    const url = `/workspaces/${workspaceId}/chats/${writing.chatId}/stop`
+    setWriting((w) => w && { ...w, stopping: true })
+    try {
+      // "Nothing to stop" = our question hasn't quite reached the backend yet,
+      // or the answer just finished. Ask a few more times to cover the first.
+      for (let i = 0; i < 5; i++) {
+        if ((await api<{ stopped: boolean }>(url, { method: 'POST' })).stopped) return
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not stop the answer.')
+    }
+    setWriting((w) => w && { ...w, stopping: false }) // the button works again
   }
 
   const onSubmit = (e: FormEvent) => {
@@ -329,6 +357,16 @@ export function ChatPanel({
     if (id === chatId) selectChat(null)
   }
 
+  const renameChat = async (id: number, title: string) => {
+    setError(null)
+    try {
+      const renamed = await api<Chat>(`/workspaces/${workspaceId}/chats/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) })
+      setChats((list) => list.map((c) => (c.id === id ? renamed : c)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not rename the chat.')
+    }
+  }
+
   const showEmpty = !loadingMessages && messages.length === 0 && !writingHere
 
   return (
@@ -342,14 +380,14 @@ export function ChatPanel({
         {chats.length > 0 && <p className="px-1 text-xs font-medium uppercase tracking-wide text-subtle">Chats</p>}
         <ul className="-mx-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1" aria-label="Chats">
           {chats.map((c) => (
-            <ChatListItem key={c.id} chat={c} active={c.id === chatId} onOpen={selectChat} onDelete={deleteChat} />
+            <ChatListItem key={c.id} chat={c} active={c.id === chatId} onOpen={selectChat} onRename={renameChat} onDelete={deleteChat} />
           ))}
         </ul>
       </aside>
 
       <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
-        {/* The key resets a "Delete this chat?" question when the chat changes. */}
-        <PhoneChatBar key={chatId} chats={chats} chatId={chatId} onSelect={selectChat} onDelete={deleteChat} />
+        {/* The key closes an open rename or delete question when the chat changes. */}
+        <PhoneChatBar key={chatId} chats={chats} chatId={chatId} onSelect={selectChat} onRename={renameChat} onDelete={deleteChat} />
 
         <div ref={scroller} className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
           <div className="mx-auto max-w-3xl space-y-6">
@@ -425,15 +463,31 @@ export function ChatPanel({
                 onKeyDown={onKeyDown}
                 className="max-h-50 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-fg pointer-coarse:text-base placeholder:text-subtle focus:outline-none disabled:opacity-60"
               />
-              <button
-                type="submit"
-                aria-label="Send"
-                title="Send"
-                disabled={sending || loadingMessages || !input.trim()}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-40 ${focusRing}`}
-              >
-                <ArrowUp className="h-4 w-4" aria-hidden />
-              </button>
+              {writingHere && writing.chatId !== null ? (
+                // type="button": Enter in the text box must not press Stop.
+                <button
+                  key="stop"
+                  type="button"
+                  onClick={stop}
+                  disabled={writing.stopping}
+                  aria-label="Stop writing"
+                  title="Stop"
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-fg text-surface transition-opacity hover:opacity-80 disabled:opacity-40 ${focusRing}`}
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden />
+                </button>
+              ) : (
+                <button
+                  key="send"
+                  type="submit"
+                  aria-label="Send"
+                  title="Send"
+                  disabled={sending || loadingMessages || !input.trim()}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-40 ${focusRing}`}
+                >
+                  <ArrowUp className="h-4 w-4" aria-hidden />
+                </button>
+              )}
             </form>
             <p className="mt-2 text-center text-xs text-subtle">
               {/* Phones have no Shift+Enter, so the keyboard tip is for wider screens only. */}
@@ -503,23 +557,34 @@ function PhoneChatBar({
   chats,
   chatId,
   onSelect,
+  onRename,
   onDelete,
 }: {
   chats: Chat[]
   chatId: number | null
   onSelect: (id: number | null) => void
+  onRename: (id: number, title: string) => Promise<void>
   onDelete: (id: number) => Promise<void>
 }) {
-  const [confirming, setConfirming] = useState(false)
+  const [mode, setMode] = useState<'view' | 'rename' | 'delete'>('view')
+  const chat = chats.find((c) => c.id === chatId)
 
-  if (confirming && chatId !== null) {
+  if (mode === 'rename' && chat) {
+    return (
+      <div className="border-b border-line p-2 md:hidden">
+        <RenameChat chat={chat} onRename={onRename} onClose={() => setMode('view')} />
+      </div>
+    )
+  }
+
+  if (mode === 'delete' && chatId !== null) {
     return (
       <div className="flex items-center gap-2 border-b border-line bg-danger-soft p-2 pl-4 text-sm text-danger-text md:hidden">
         <span className="mr-auto">Delete this chat?</span>
-        <Button variant="danger" size="sm" onClick={() => onDelete(chatId).then(() => setConfirming(false))}>
+        <Button variant="danger" size="sm" onClick={() => onDelete(chatId).then(() => setMode('view'))}>
           Delete
         </Button>
-        <Button variant="secondary" size="sm" onClick={() => setConfirming(false)}>
+        <Button variant="secondary" size="sm" onClick={() => setMode('view')}>
           Cancel
         </Button>
       </div>
@@ -541,8 +606,13 @@ function PhoneChatBar({
           </option>
         ))}
       </select>
+      {chat && (
+        <Button variant="secondary" size="sm" onClick={() => setMode('rename')} aria-label="Rename this chat">
+          <Pencil className="h-4 w-4" aria-hidden />
+        </Button>
+      )}
       {chatId !== null && (
-        <Button variant="secondary" size="sm" onClick={() => setConfirming(true)} aria-label="Delete this chat">
+        <Button variant="secondary" size="sm" onClick={() => setMode('delete')} aria-label="Delete this chat">
           <Trash2 className="h-4 w-4" aria-hidden />
         </Button>
       )}
@@ -553,23 +623,67 @@ function PhoneChatBar({
   )
 }
 
+// Used in the chat list and in the phone bar. If saving fails, the panel
+// shows why and the old title stays.
+function RenameChat({ chat, onRename, onClose }: { chat: Chat; onRename: (id: number, title: string) => Promise<void>; onClose: () => void }) {
+  const [title, setTitle] = useState(chat.title)
+  const [saving, setSaving] = useState(false)
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setSaving(true)
+    if (title.trim() !== chat.title) await onRename(chat.id, title.trim())
+    onClose()
+  }
+
+  return (
+    <form onSubmit={save} onKeyDown={(e) => e.key === 'Escape' && onClose()} className="flex flex-wrap justify-end gap-2">
+      <Input
+        aria-label="Chat title"
+        autoFocus
+        required
+        maxLength={100}
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onFocus={(e) => e.target.select()}
+      />
+      <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+        Cancel
+      </Button>
+      <Button type="submit" size="sm" loading={saving} disabled={!title.trim()}>
+        Save
+      </Button>
+    </form>
+  )
+}
+
 function ChatListItem({
   chat,
   active,
   onOpen,
+  onRename,
   onDelete,
 }: {
   chat: Chat
   active: boolean
   onOpen: (id: number) => void
+  onRename: (id: number, title: string) => Promise<void>
   onDelete: (id: number) => Promise<void>
 }) {
-  const [confirming, setConfirming] = useState(false)
+  const [mode, setMode] = useState<'view' | 'rename' | 'delete'>('view')
 
   // If it fails the chat stays in the list; the panel shows why.
-  const remove = () => onDelete(chat.id).then(() => setConfirming(false))
+  const remove = () => onDelete(chat.id).then(() => setMode('view'))
 
-  if (confirming) {
+  if (mode === 'rename') {
+    return (
+      <li className="rounded-lg bg-surface-2 p-2">
+        <RenameChat chat={chat} onRename={onRename} onClose={() => setMode('view')} />
+      </li>
+    )
+  }
+
+  if (mode === 'delete') {
     return (
       <li className="rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger-text">
         Delete this chat?
@@ -577,7 +691,7 @@ function ChatListItem({
           <button onClick={remove} className="font-semibold underline">
             Delete
           </button>
-          <button onClick={() => setConfirming(false)} className="underline">
+          <button onClick={() => setMode('view')} className="underline">
             Cancel
           </button>
         </span>
@@ -600,7 +714,15 @@ function ChatListItem({
         </span>
       </button>
       <button
-        onClick={() => setConfirming(true)}
+        onClick={() => setMode('rename')}
+        aria-label={`Rename chat ${chat.title}`}
+        title="Rename chat"
+        className={`rounded p-1.5 text-subtle [@media(hover:hover)]:opacity-0 hover:text-fg group-hover:opacity-100 focus:opacity-100 ${focusRing}`}
+      >
+        <Pencil className="h-3.5 w-3.5" aria-hidden />
+      </button>
+      <button
+        onClick={() => setMode('delete')}
         aria-label={`Delete chat ${chat.title}`}
         title="Delete chat"
         className={`mr-1 rounded p-1.5 text-subtle [@media(hover:hover)]:opacity-0 hover:text-danger-text group-hover:opacity-100 focus:opacity-100 ${focusRing}`}

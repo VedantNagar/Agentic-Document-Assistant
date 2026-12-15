@@ -14,7 +14,7 @@ slow on CPU but private and unlimited.
 import json
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 
 import httpx
@@ -148,7 +148,7 @@ def _stream(target: Target, messages: list[dict]) -> Iterator[str]:
         raise ValueError("answer was cut off")
 
 
-def stream_chat(messages: list[dict]) -> Iterator[str | None]:
+def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
     """
     Yield the answer in pieces from the first model in the chain that works.
 

@@ -1,10 +1,22 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ChatCreate(BaseModel):
     title: str = Field(default="New Chat", min_length=1, max_length=100)
+
+
+class ChatUpdate(BaseModel):
+    title: str = Field(max_length=100)
+
+    @field_validator("title")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("The title cannot be empty.")
+        return value
 
 
 class ChatResponse(BaseModel):

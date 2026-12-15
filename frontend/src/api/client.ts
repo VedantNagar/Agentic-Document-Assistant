@@ -71,6 +71,11 @@ async function request(path: string, options: RequestInit): Promise<Response> {
     throw new ApiError(0, OFFLINE_MESSAGE)
   }
 
+  return checked(response, token)
+}
+
+// Returns a good response unchanged and turns a failed one into an ApiError.
+async function checked(response: Response, token: string | null): Promise<Response> {
   if (!response.ok) {
     // Only if the rejected token is still the current one: when several requests
     // fail together, a late one must not log out someone who just logged in again.
@@ -133,4 +138,23 @@ export async function* apiEvents<T>(path: string, options: RequestInit): AsyncGe
       if (event.startsWith('data:')) yield JSON.parse(event.slice('data:'.length)) as T
     }
   }
+}
+
+// For uploads. fetch can't report how much of a file has been sent, so this
+// uses the browser's older XMLHttpRequest, which can. onProgress gets 0 to 100.
+export async function apiUpload<T>(path: string, form: FormData, onProgress: (percent: number) => void): Promise<T> {
+  const token = tokenStore.get()
+  const response = await new Promise<Response>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${BASE_URL}/api${path}`)
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
+    }
+    // Wrapped in a Response, so errors are handled by the same code as everywhere else.
+    xhr.onload = () => resolve(new Response(xhr.responseText, { status: xhr.status }))
+    xhr.onerror = () => reject(new ApiError(0, OFFLINE_MESSAGE))
+    xhr.send(form)
+  })
+  return (await checked(response, token)).json() as Promise<T>
 }

@@ -20,18 +20,25 @@ from app.database.models.workspace import Workspace
 from app.database.schemas.chat import (
     ChatCreate,
     ChatResponse,
+    ChatUpdate,
     MessageRequest,
     MessageResponse,
 )
 from app.core.rag.retriever import retrieve
 from app.core.rag.prompt import build_messages
 from app.core.llm.client import LLMUnavailableError, stream_chat
+from app.core.llm.generation import AnswerStopped, Generation, register, stop_chat, unregister
 from app.core.vectorstore.store import get_vector_store
 
 
 logger = logging.getLogger(__name__)
 
 LLM_BUSY_MESSAGE = "All language models are busy or unavailable right now. Please try again in a minute."
+
+# Added to an answer the user stopped. It is part of the saved text, so it is
+# also there when the answer is copied or reopened later: half a legal answer
+# can read like a complete one.
+STOPPED_NOTE = "\n\n*(Stopped before the answer was finished.)*"
 
 # Enough of a chunk to recognise the passage, without bloating every saved message.
 EXCERPT_CHARS = 500
@@ -53,6 +60,15 @@ def _get_workspace(workspace_id: int, user_id: int, db: Session) -> Workspace:
     if not workspace:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
     return workspace
+
+
+def _get_chat(chat_id: int, workspace_id: int, user_id: int, db: Session) -> Chat:
+    """Fetch a chat and verify that it is in this workspace, and the workspace is the user's."""
+    _get_workspace(workspace_id, user_id, db)
+    chat = db.query(Chat).filter(Chat.id == chat_id, Chat.workspace_id == workspace_id).first()
+    if not chat:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    return chat
 
 
 # ── Chat session endpoints ────────────────────────────────────────────────────
@@ -89,6 +105,21 @@ def list_chats(
     )
 
 
+@router.patch("/{chat_id}", response_model=ChatResponse)
+def rename_chat(
+    workspace_id: int,
+    chat_id: int,
+    body: ChatUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    chat = _get_chat(chat_id, workspace_id, current_user.id, db)
+    chat.title = body.title
+    db.commit()
+    db.refresh(chat)
+    return chat
+
+
 @router.delete("/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_chat(
     workspace_id: int,
@@ -96,11 +127,7 @@ def delete_chat(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _get_workspace(workspace_id, current_user.id, db)
-
-    chat = db.query(Chat).filter(Chat.id == chat_id, Chat.workspace_id == workspace_id).first()
-    if not chat:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    chat = _get_chat(chat_id, workspace_id, current_user.id, db)
 
     db.delete(chat)
     db.commit()
@@ -115,11 +142,7 @@ def get_messages(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _get_workspace(workspace_id, current_user.id, db)
-
-    chat = db.query(Chat).filter(Chat.id == chat_id, Chat.workspace_id == workspace_id).first()
-    if not chat:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    chat = _get_chat(chat_id, workspace_id, current_user.id, db)
 
     return _with_source_details(workspace_id, chat.messages, db)
 
@@ -162,6 +185,7 @@ def _delete_question(question_id: int, db: Session) -> None:
 def _write_answer(
     chat_id: int,
     question_id: int,
+    generation: Generation,
     pieces: Iterator[str | None],
     sources: list[dict],
     events: SimpleQueue,
@@ -178,13 +202,20 @@ def _write_answer(
     db = SessionLocal()
     try:
         answer = ""
-        for piece in pieces:
-            if piece is None:  # this model broke down; another one starts over
-                answer = ""
-                events.put({"type": "restart"})
-            else:
-                answer += piece
-                events.put({"type": "text", "text": piece})
+        try:
+            for piece in pieces:
+                if piece is None:  # this model broke down; another one starts over
+                    answer = ""
+                    events.put({"type": "restart"})
+                else:
+                    answer += piece
+                    events.put({"type": "text", "text": piece})
+        except AnswerStopped:
+            if not answer:
+                _delete_question(question_id, db)
+                events.put({"type": "stopped"})
+                return
+            answer = answer.rstrip() + STOPPED_NOTE
 
         message = Message(chat_id=chat_id, role="assistant", content=answer, sources=sources)
         db.add(message)
@@ -207,6 +238,7 @@ def _write_answer(
             logger.exception(f"Could not remove the unanswered question {question_id}")
         events.put({"type": "error", "detail": detail})
     finally:
+        unregister(chat_id, generation)
         events.put(None)  # tells _event_stream to stop waiting
         db.close()
 
@@ -215,6 +247,19 @@ def _event_stream(events: SimpleQueue) -> Iterator[str]:
     """Format events as Server-Sent Events: one "data: {json}" line plus a blank line."""
     while (event := events.get()) is not None:
         yield f"data: {json.dumps(event)}\n\n"
+
+
+def _event_response(events: SimpleQueue) -> StreamingResponse:
+    return StreamingResponse(
+        _event_stream(events),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # nginx normally collects a response before passing it on, which
+            # would turn the stream back into one long wait. This switches it off.
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/{chat_id}/messages", response_class=StreamingResponse)
@@ -238,16 +283,13 @@ def send_message(
     The response is a stream of events (Server-Sent Events), each a JSON object:
       {"type": "text", "text": "..."}       the next piece of the answer
       {"type": "restart"}                   discard the text so far, it starts over
-      {"type": "done", "message": {...}}    the complete, saved answer
+      {"type": "done", "message": {...}}    the saved answer
+      {"type": "stopped"}                   stopped before any text; the question was removed
       {"type": "error", "detail": "..."}    no answer; the question was removed
     Problems before the first words are ordinary HTTP errors (404, 503).
     """
 
-    _get_workspace(workspace_id, current_user.id, db)
-
-    chat = db.query(Chat).filter(Chat.id == chat_id, Chat.workspace_id == workspace_id).first()
-    if not chat:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    chat = _get_chat(chat_id, workspace_id, current_user.id, db)
 
     # Update chat title from the first user message so the list is readable.
     if not chat.messages:
@@ -259,92 +301,112 @@ def send_message(
     db.commit()
     question_id = user_message.id
 
-    # 2. Retrieve relevant chunks from the vector store.
-    chunks = retrieve(query=body.content, workspace_id=workspace_id)
+    # From here on the Stop button can find this answer.
+    generation = register(chat_id)
+    try:
+        # 2. Retrieve relevant chunks from the vector store.
+        chunks = retrieve(query=body.content, workspace_id=workspace_id)
 
-    if not chunks:
-        # No documents processed yet in this workspace.
-        pieces: Iterator[str | None] = iter([
-            "No documents have been processed in this workspace yet. "
-            "Please upload and wait for a document to reach 'ready' status before asking questions."
-        ])
-        sources = []
-    else:
-        # 3. Build conversation history for the LLM (last N turns, oldest first).
-        recent_messages = (
-            db.query(Message)
-            .filter(Message.chat_id == chat_id)
-            .order_by(Message.created_at.desc())
-            .limit(settings.CHAT_HISTORY_LIMIT)
-            .all()
-        )
-        # Reverse so they're in chronological order, exclude the message we just saved.
-        history = [
-            {"role": m.role, "content": m.content}
-            for m in reversed(recent_messages)
-            if m.id != question_id
-        ]
+        if not chunks:
+            # No documents processed yet in this workspace.
+            pieces: Iterator[str | None] = iter([
+                "No documents have been processed in this workspace yet. "
+                "Please upload and wait for a document to reach 'ready' status before asking questions."
+            ])
+            sources = []
+        else:
+            # 3. Build conversation history for the LLM (last N turns, oldest first).
+            recent_messages = (
+                db.query(Message)
+                .filter(Message.chat_id == chat_id)
+                .order_by(Message.created_at.desc())
+                .limit(settings.CHAT_HISTORY_LIMIT)
+                .all()
+            )
+            # Reverse so they're in chronological order, exclude the message we just saved.
+            history = [
+                {"role": m.role, "content": m.content}
+                for m in reversed(recent_messages)
+                if m.id != question_id
+            ]
 
-        # Attach file names so the prompt and the citations can say which
-        # document a passage came from, not just its page number.
-        doc_ids = {c["document_id"] for c in chunks}
-        filenames = dict(
-            db.query(Document.id, Document.filename)
-            .filter(Document.id.in_(doc_ids), Document.workspace_id == workspace_id)
-            .all()
-        )
-        for c in chunks:
-            c["filename"] = filenames.get(c["document_id"], "Document")
+            # Attach file names so the prompt and the citations can say which
+            # document a passage came from, not just its page number.
+            doc_ids = {c["document_id"] for c in chunks}
+            filenames = dict(
+                db.query(Document.id, Document.filename)
+                .filter(Document.id.in_(doc_ids), Document.workspace_id == workspace_id)
+                .all()
+            )
+            for c in chunks:
+                c["filename"] = filenames.get(c["document_id"], "Document")
 
-        # 4. Build the full prompt and call the LLM.
-        messages = build_messages(
-            question=body.content,
-            context_chunks=chunks,
-            history=history,
-        )
-        # Hand the database connection back while we wait: a slow model can take
-        # minutes, and there are only a few connections to share.
-        db.close()
-        pieces = stream_chat(messages)
-        try:
-            # Waiting for the first piece here, before the response starts,
-            # means "no model available" can still be a proper 503.
-            first = next(pieces)
-        except LLMUnavailableError:
-            _delete_question(question_id, db)
+            # 4. Build the full prompt and call the LLM.
+            messages = build_messages(
+                question=body.content,
+                context_chunks=chunks,
+                history=history,
+            )
+            # Hand the database connection back while we wait: a slow model can take
+            # minutes, and there are only a few connections to share.
+            db.close()
+            generation.start(stream_chat(messages))
+            pieces = iter(generation)
+            # Waiting for the first piece here, before the response starts, means
+            # "no model available" can still be a proper 503.
+            pieces = chain([next(pieces)], pieces)
+
+            # Format sources for the response (deduplicated by page).
+            seen = set()
+            sources = []
+            for c in chunks:
+                key = (c["document_id"], c["page_number"])
+                if key not in seen:
+                    seen.add(key)
+                    sources.append({
+                        "document_id": c["document_id"],
+                        "page_number": c["page_number"],
+                        "chunk_index": c["chunk_index"],
+                        "filename": c["filename"],
+                        "excerpt": c["text"][:EXCERPT_CHARS],
+                    })
+    except Exception as exc:
+        # No answer is coming, so don't leave the question behind.
+        unregister(chat_id, generation)
+        db.rollback()
+        _delete_question(question_id, db)
+        if isinstance(exc, AnswerStopped):
+            events: SimpleQueue = SimpleQueue()
+            events.put({"type": "stopped"})
+            events.put(None)
+            return _event_response(events)
+        if isinstance(exc, LLMUnavailableError):
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=LLM_BUSY_MESSAGE)
-        pieces = chain([first], pieces)
-
-        # Format sources for the response (deduplicated by page).
-        seen = set()
-        sources = []
-        for c in chunks:
-            key = (c["document_id"], c["page_number"])
-            if key not in seen:
-                seen.add(key)
-                sources.append({
-                    "document_id": c["document_id"],
-                    "page_number": c["page_number"],
-                    "chunk_index": c["chunk_index"],
-                    "filename": c["filename"],
-                    "excerpt": c["text"][:EXCERPT_CHARS],
-                })
+        raise
 
     # 5. Write and save the answer in the background, passing it on as it grows.
-    events: SimpleQueue = SimpleQueue()
+    events = SimpleQueue()
     threading.Thread(
         target=_write_answer,
-        args=(chat_id, question_id, pieces, sources, events),
+        args=(chat_id, question_id, generation, pieces, sources, events),
         daemon=True,
     ).start()
 
-    return StreamingResponse(
-        _event_stream(events),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            # nginx normally collects a response before passing it on, which
-            # would turn the stream back into one long wait. This switches it off.
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return _event_response(events)
+
+
+@router.post("/{chat_id}/stop")
+def stop_answer(
+    workspace_id: int,
+    chat_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Stop the answer being written in this chat. The text so far is kept.
+
+    Simply closing the connection would not do: that also happens when a page
+    is refreshed, and then the answer should be finished.
+    """
+    _get_chat(chat_id, workspace_id, current_user.id, db)
+    return {"stopped": stop_chat(chat_id)}
