@@ -8,6 +8,10 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+# Belongs to the bge "en" models (see their model card). Change it together
+# with EMBEDDING_MODEL.
+QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
+
 
 class Embedder:
     """
@@ -46,6 +50,15 @@ class Embedder:
         # sentence-transformers returns a numpy array; convert to plain Python
         # lists so the result is JSON-serialisable and ChromaDB-compatible.
         return vectors.tolist()
+
+    def encode_query(self, question: str) -> list[float]:
+        """
+        Encode a question for searching.
+
+        bge models are trained with this instruction in front of questions, but
+        not in front of passages. So documents embedded earlier stay valid.
+        """
+        return self.encode([QUERY_INSTRUCTION + question])[0]
 
 
 # Module-level singleton — the model is loaded once when first needed

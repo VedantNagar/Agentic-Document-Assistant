@@ -107,19 +107,10 @@ class VectorStore:
         chunk_index, distance.
         """
 
-        where: dict = {"workspace_id": workspace_id}
-        if document_id is not None:
-            where = {
-                "$and": [
-                    {"workspace_id": workspace_id},
-                    {"document_id": document_id},
-                ]
-            }
-
         results = self._collection.query(
             query_embeddings=[query_embedding],
             n_results=n_results,
-            where=where,
+            where=self._filter(workspace_id, document_id),
             include=["documents", "metadatas", "distances"],
         )
 
@@ -139,6 +130,32 @@ class VectorStore:
             })
 
         return output
+
+    def get_chunks(self, workspace_id: int, document_id: int | None = None) -> list[dict]:
+        """
+        All chunks of a workspace (or one document), without their vectors.
+        The word search has to see every chunk to know which words are rare.
+        """
+        found = self._collection.get(
+            where=self._filter(workspace_id, document_id),
+            include=["documents", "metadatas"],
+        )
+        return [
+            {
+                "text": text,
+                "page_number": m["page_number"],
+                "document_id": m["document_id"],
+                "chunk_index": m["chunk_index"],
+            }
+            for text, m in zip(found["documents"], found["metadatas"])
+        ]
+
+    @staticmethod
+    def _filter(workspace_id: int, document_id: int | None) -> dict:
+        """Every search goes through this, so none can forget the workspace."""
+        if document_id is None:
+            return {"workspace_id": workspace_id}
+        return {"$and": [{"workspace_id": workspace_id}, {"document_id": document_id}]}
 
     def get_texts(self, workspace_id: int, keys: list[tuple[int, int]]) -> dict[tuple[int, int], str]:
         """
