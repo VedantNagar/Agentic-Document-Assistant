@@ -13,7 +13,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!tokenStore.get()) return
     api<User>('/auth/me')
       .then(setUser)
-      .catch(() => tokenStore.clear())
+      // A rejected token was already cleared by the API client. Any other failure
+      // (offline, server restarting) says nothing about the token, so keep it.
+      .catch(() => {})
       .finally(() => setLoading(false))
   }, [])
 

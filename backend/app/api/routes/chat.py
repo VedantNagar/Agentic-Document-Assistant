@@ -1,11 +1,17 @@
+import json
 import logging
+import threading
+from collections.abc import Iterator
+from itertools import chain
+from queue import SimpleQueue
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
 from app.config import settings
-from app.database.connection import get_db
+from app.database.connection import SessionLocal, get_db
 from app.database.models.chat import Chat
 from app.database.models.document import Document
 from app.database.models.message import Message
@@ -19,11 +25,13 @@ from app.database.schemas.chat import (
 )
 from app.core.rag.retriever import retrieve
 from app.core.rag.prompt import build_messages
-from app.core.llm.client import LLMUnavailableError, chat as llm_chat
+from app.core.llm.client import LLMUnavailableError, stream_chat
 from app.core.vectorstore.store import get_vector_store
 
 
 logger = logging.getLogger(__name__)
+
+LLM_BUSY_MESSAGE = "All language models are busy or unavailable right now. Please try again in a minute."
 
 # Enough of a chunk to recognise the passage, without bloating every saved message.
 EXCERPT_CHARS = 500
@@ -145,7 +153,71 @@ def _with_source_details(workspace_id: int, messages: list[Message], db: Session
     return responses
 
 
-@router.post("/{chat_id}/messages", response_model=MessageResponse)
+def _delete_question(question_id: int, db: Session) -> None:
+    """Drop an unanswered question so the chat history stays consistent."""
+    db.query(Message).filter(Message.id == question_id).delete()
+    db.commit()
+
+
+def _write_answer(
+    chat_id: int,
+    question_id: int,
+    pieces: Iterator[str | None],
+    sources: list[dict],
+    events: SimpleQueue,
+) -> None:
+    """
+    Collect the answer, pass each piece on to the browser, and save the result.
+
+    Runs in its own thread rather than inside the response: if the user
+    refreshes or closes the page halfway, the response is cancelled, but the
+    answer is still finished and saved, and is there when they come back.
+    It also needs its own database session, because the request's session
+    closes together with the response.
+    """
+    db = SessionLocal()
+    try:
+        answer = ""
+        for piece in pieces:
+            if piece is None:  # this model broke down; another one starts over
+                answer = ""
+                events.put({"type": "restart"})
+            else:
+                answer += piece
+                events.put({"type": "text", "text": piece})
+
+        message = Message(chat_id=chat_id, role="assistant", content=answer, sources=sources)
+        db.add(message)
+        db.commit()
+        db.refresh(message)
+        saved = MessageResponse.model_validate(message).model_dump(mode="json")
+        events.put({"type": "done", "message": saved})
+    except Exception as exc:
+        # The 200 status is already sent, so the failure has to be an event.
+        if isinstance(exc, LLMUnavailableError):
+            detail = LLM_BUSY_MESSAGE
+        else:
+            # E.g. the chat was deleted while its answer was being written.
+            logger.exception(f"Could not finish the answer in chat {chat_id}")
+            detail = "Something went wrong while writing the answer. Please try again."
+        try:
+            db.rollback()
+            _delete_question(question_id, db)
+        except Exception:
+            logger.exception(f"Could not remove the unanswered question {question_id}")
+        events.put({"type": "error", "detail": detail})
+    finally:
+        events.put(None)  # tells _event_stream to stop waiting
+        db.close()
+
+
+def _event_stream(events: SimpleQueue) -> Iterator[str]:
+    """Format events as Server-Sent Events: one "data: {json}" line plus a blank line."""
+    while (event := events.get()) is not None:
+        yield f"data: {json.dumps(event)}\n\n"
+
+
+@router.post("/{chat_id}/messages", response_class=StreamingResponse)
 def send_message(
     workspace_id: int,
     chat_id: int,
@@ -160,9 +232,15 @@ def send_message(
       1. Save the user's message to DB.
       2. Retrieve top-k relevant chunks from ChromaDB (filtered by workspace).
       3. Build the prompt: system + context + conversation history + question.
-      4. Call the LLM and get an answer.
-      5. Save the assistant's reply with source citations.
-      6. Return the assistant message.
+      4. Call the LLM and wait for its first words.
+      5. Stream the answer while it is written; save it with its sources at the end.
+
+    The response is a stream of events (Server-Sent Events), each a JSON object:
+      {"type": "text", "text": "..."}       the next piece of the answer
+      {"type": "restart"}                   discard the text so far, it starts over
+      {"type": "done", "message": {...}}    the complete, saved answer
+      {"type": "error", "detail": "..."}    no answer; the question was removed
+    Problems before the first words are ordinary HTTP errors (404, 503).
     """
 
     _get_workspace(workspace_id, current_user.id, db)
@@ -179,16 +257,17 @@ def send_message(
     user_message = Message(chat_id=chat_id, role="user", content=body.content)
     db.add(user_message)
     db.commit()
+    question_id = user_message.id
 
     # 2. Retrieve relevant chunks from the vector store.
     chunks = retrieve(query=body.content, workspace_id=workspace_id)
 
     if not chunks:
         # No documents processed yet in this workspace.
-        answer = (
+        pieces: Iterator[str | None] = iter([
             "No documents have been processed in this workspace yet. "
             "Please upload and wait for a document to reach 'ready' status before asking questions."
-        )
+        ])
         sources = []
     else:
         # 3. Build conversation history for the LLM (last N turns, oldest first).
@@ -203,7 +282,7 @@ def send_message(
         history = [
             {"role": m.role, "content": m.content}
             for m in reversed(recent_messages)
-            if m.id != user_message.id
+            if m.id != question_id
         ]
 
         # Attach file names so the prompt and the citations can say which
@@ -223,18 +302,20 @@ def send_message(
             context_chunks=chunks,
             history=history,
         )
+        # Hand the database connection back while we wait: a slow model can take
+        # minutes, and there are only a few connections to share.
+        db.close()
+        pieces = stream_chat(messages)
         try:
-            answer = llm_chat(messages)
+            # Waiting for the first piece here, before the response starts,
+            # means "no model available" can still be a proper 503.
+            first = next(pieces)
         except LLMUnavailableError:
-            # Drop the unanswered question so the chat history stays consistent.
-            db.delete(user_message)
-            db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="All language models are busy or unavailable right now. Please try again in a minute.",
-            )
+            _delete_question(question_id, db)
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=LLM_BUSY_MESSAGE)
+        pieces = chain([first], pieces)
 
-        # 5. Format sources for the response (deduplicated by page).
+        # Format sources for the response (deduplicated by page).
         seen = set()
         sources = []
         for c in chunks:
@@ -249,15 +330,21 @@ def send_message(
                     "excerpt": c["text"][:EXCERPT_CHARS],
                 })
 
-    # 6. Persist and return the assistant message.
-    assistant_message = Message(
-        chat_id=chat_id,
-        role="assistant",
-        content=answer,
-        sources=sources,
-    )
-    db.add(assistant_message)
-    db.commit()
-    db.refresh(assistant_message)
+    # 5. Write and save the answer in the background, passing it on as it grows.
+    events: SimpleQueue = SimpleQueue()
+    threading.Thread(
+        target=_write_answer,
+        args=(chat_id, question_id, pieces, sources, events),
+        daemon=True,
+    ).start()
 
-    return assistant_message
+    return StreamingResponse(
+        _event_stream(events),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # nginx normally collects a response before passing it on, which
+            # would turn the stream back into one long wait. This switches it off.
+            "X-Accel-Buffering": "no",
+        },
+    )

@@ -3,8 +3,8 @@ import { ArrowUp, Check, Copy, ExternalLink, FileText, MessageSquare, Plus, Scal
 import Markdown from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
-import { api } from '../api/client'
-import type { Chat, Message, Source } from '../api/types'
+import { api, apiEvents } from '../api/client'
+import type { AnswerEvent, Chat, Message, Source } from '../api/types'
 import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
@@ -26,6 +26,32 @@ interface Conversation {
   messages: Message[]
 }
 
+// The answer being written right now, and the chat it belongs to, so it does
+// not show up in another chat the user opens meanwhile. No text yet = the
+// documents are still being searched.
+interface Writing {
+  chatId: number | null
+  text: string
+}
+
+// Fast models send hundreds of pieces a second. Redrawing the answer for each
+// one would make the page stutter; 20 times a second still looks continuous.
+const REDRAW_MS = 50
+
+const DRAFT_ID = 'answer-draft'
+
+// How often to look for an answer whose stream we lost, and for how long
+// (the slowest model, on our own server, may take 5 minutes).
+const RECHECK_MS = 3000
+const RECHECK_FOR_MS = 6 * 60 * 1000
+
+// A question without an answer, asked recently: the page was refreshed or the
+// connection dropped, but the backend is still writing and will save the answer.
+function isAwaitingAnswer(messages: Message[]): boolean {
+  const last = messages.at(-1)
+  return last?.role === 'user' && Date.now() - Date.parse(last.created_at) < RECHECK_FOR_MS
+}
+
 export function ChatPanel({
   workspaceId,
   documentCount,
@@ -38,9 +64,10 @@ export function ChatPanel({
   const [chats, setChats] = useState<Chat[]>([])
   const [conversation, setConversation] = useState<Conversation>({ chatId: null, messages: [] })
   const [input, setInput] = useState('')
-  const [sending, setSending] = useState(false)
+  const [writing, setWriting] = useState<Writing | null>(null)
   const [error, setError] = useState<string | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
 
   // The open chat lives in the URL (?chat=12), so a refresh or a shared link
@@ -51,6 +78,11 @@ export function ChatPanel({
   const loaded = conversation.chatId === chatId
   const messages = loaded ? conversation.messages : NO_MESSAGES
   const loadingMessages = chatId !== null && !loaded
+
+  const sending = writing !== null // one question at a time, whichever chat is open
+  const writingHere = writing !== null && writing.chatId === chatId
+  const draft = writingHere ? writing.text : ''
+  const recovering = loaded && !writingHere && isAwaitingAnswer(messages)
 
   const selectChat = useCallback(
     (id: number | null) => {
@@ -82,11 +114,19 @@ export function ChatPanel({
   // just created is tagged before its id reaches the URL, so it is not
   // fetched: that would wipe the question shown while the answer is coming.
   const heldChatId = conversation.chatId
+  const lastAnswer = useRef<Message | null>(null)
   useEffect(() => {
     if (chatId === null || chatId === heldChatId) return
     let stale = false // set if the user opens another chat before this answers
     api<Message[]>(`/workspaces/${workspaceId}/chats/${chatId}/messages`)
-      .then((msgs) => !stale && setConversation({ chatId, messages: msgs }))
+      .then((msgs) => {
+        if (stale) return
+        // The list may have been read just before an answer was saved, yet
+        // arrive after it: add that answer instead of losing it.
+        const answer = lastAnswer.current
+        const missing = answer?.chat_id === chatId && !msgs.some((m) => m.id === answer.id)
+        setConversation({ chatId, messages: missing ? [...msgs, answer] : msgs })
+      })
       .catch((err) => !stale && setError(err.message))
     return () => {
       stale = true
@@ -96,15 +136,55 @@ export function ChatPanel({
   // Set when an answer arrives, so the next scroll goes to its start.
   const newAnswerId = useRef<number | null>(null)
 
+  // Pick up an answer we are not receiving live (see isAwaitingAnswer).
+  useEffect(() => {
+    if (!recovering) return
+    let stale = false
+    const timer = setInterval(() => {
+      api<Message[]>(`/workspaces/${workspaceId}/chats/${chatId}/messages`)
+        .then((msgs) => {
+          // Answered, or removed because it failed, or we waited long enough.
+          if (stale || isAwaitingAnswer(msgs)) return
+          const last = msgs.at(-1)
+          if (last?.role === 'assistant') newAnswerId.current = last.id
+          setConversation({ chatId, messages: msgs })
+          loadChats()
+        })
+        .catch(() => {}) // still offline: simply try again
+    }, RECHECK_MS)
+    return () => {
+      stale = true
+      clearInterval(timer)
+    }
+  }, [recovering, chatId, workspaceId, loadChats])
+
+  // Where we last scrolled to while an answer grows. If the page is somewhere
+  // else by the next piece, the reader scrolled: from then on, leave it alone.
+  const followedTo = useRef<number | null>(null)
+  const readerScrolled = () =>
+    followedTo.current !== null && scroller.current !== null && Math.abs(scroller.current.scrollTop - followedTo.current) > 4
+
   // Keep the newest message in view. A new answer is scrolled to its *start*:
   // legal answers are often longer than the screen, and jumping to the end
   // would make the reader scroll back up to find where it begins.
   useEffect(() => {
     const answer = newAnswerId.current !== null ? document.getElementById(`answer-${newAnswerId.current}`) : null
     newAnswerId.current = null
+    const leaveAlone = answer !== null && readerScrolled()
+    followedTo.current = null
+    if (leaveAlone) return
     if (answer) answer.scrollIntoView({ block: 'start' })
     else bottom.current?.scrollIntoView({ block: 'end' })
-  }, [messages, sending])
+  }, [messages, writingHere, recovering])
+
+  // While it is being written: follow the text down until the answer's start
+  // reaches the top, then stay there, so the lines being read don't move.
+  useEffect(() => {
+    if (!draft) followedTo.current = null // finished, or starting over
+    if (!draft || readerScrolled()) return
+    document.getElementById(DRAFT_ID)?.scrollIntoView({ block: 'start' })
+    followedTo.current = scroller.current?.scrollTop ?? null
+  }, [draft])
 
   // Grow the text box with its content (up to ~8 lines), then scroll inside it.
   useEffect(() => {
@@ -118,7 +198,7 @@ export function ChatPanel({
     const question = text.trim()
     if (!question || sending) return
     setError(null)
-    setSending(true)
+    setWriting({ chatId, text: '' })
     setInput('')
 
     // Show the question immediately; a negative id marks it as not yet saved.
@@ -134,6 +214,7 @@ export function ChatPanel({
     setConversation({ chatId, messages: [...messages, pending] })
 
     let id = chatId
+    let redraw: ReturnType<typeof setTimeout> | undefined
     try {
       // No chat open yet: create one on the first question, so clicking
       // "New chat" and leaving doesn't pile up empty chats.
@@ -142,25 +223,44 @@ export function ChatPanel({
         id = chat.id
         const newId = id
         setConversation((c) => (c.chatId === null ? { ...c, chatId: newId } : c))
+        setWriting({ chatId: newId, text: '' })
         selectChat(newId)
       }
 
-      const answer = await api<Message>(`/workspaces/${workspaceId}/chats/${id}/messages`, {
+      let text = ''
+      const events = apiEvents<AnswerEvent>(`/workspaces/${workspaceId}/chats/${id}/messages`, {
         method: 'POST',
         body: JSON.stringify({ content: question }),
       })
-      newAnswerId.current = answer.id
-      updateMessages(id, (m) => [...m, answer])
-      loadChats() // the backend titles a chat after its first question
+      for await (const event of events) {
+        if (event.type === 'error') throw new Error(event.detail)
+        if (event.type === 'done') {
+          const answer = event.message
+          newAnswerId.current = answer.id
+          lastAnswer.current = answer
+          updateMessages(id, (m) => (m.some((x) => x.id === answer.id) ? m : [...m, answer]))
+          loadChats() // the backend titles a chat after its first question
+        } else {
+          text = event.type === 'text' ? text + event.text : ''
+          redraw ??= setTimeout(() => {
+            redraw = undefined
+            setWriting({ chatId: id, text })
+          }, REDRAW_MS)
+        }
+      }
+      // No "done" event = the connection dropped. The backend still completes
+      // and saves the answer, so keep the question; "recovering" fetches it.
     } catch (err) {
       // The backend discards an unanswered question, so we do too, and give
-      // the text back so the user can simply press Send again.
-      updateMessages(id, (m) => m.filter((x) => x.id !== pending.id))
+      // the text back so the user can simply press Send again. It is the last
+      // message, also when the chat was reloaded and it has its saved id.
+      updateMessages(id, (m) => (m.at(-1)?.role === 'user' ? m.slice(0, -1) : m))
       // Unless they already started typing the next question meanwhile.
       setInput((current) => (current.trim() ? current : question))
       setError(err instanceof Error ? err.message : 'Could not get an answer.')
     } finally {
-      setSending(false)
+      clearTimeout(redraw)
+      setWriting(null)
     }
   }
 
@@ -182,7 +282,7 @@ export function ChatPanel({
     if (id === chatId) selectChat(null)
   }
 
-  const showEmpty = !loadingMessages && messages.length === 0 && !sending
+  const showEmpty = !loadingMessages && messages.length === 0 && !writingHere
 
   return (
     <div className="mt-4 grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
@@ -220,7 +320,7 @@ export function ChatPanel({
           </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+        <div ref={scroller} className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
           <div className="mx-auto max-w-3xl space-y-6">
             {loadingMessages && (
               <div className="space-y-3" aria-label="Loading messages">
@@ -233,17 +333,19 @@ export function ChatPanel({
 
             {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id} text={m.content} /> : <Answer key={m.id} message={m} workspaceId={workspaceId} />))}
 
-            {sending && (
+            {draft && (
+              <div id={DRAFT_ID} className="flex scroll-mt-4 gap-3">
+                <AssistantAvatar />
+                <div className="min-w-0 flex-1">
+                  <AnswerText text={draft} />
+                  <Waiting className="mt-2">Writing…</Waiting>
+                </div>
+              </div>
+            )}
+            {((writingHere && !draft) || recovering) && (
               <div className="flex gap-3">
                 <AssistantAvatar />
-                <div className="flex items-center gap-2 pt-1.5 text-sm text-muted">
-                  <span className="flex gap-1" aria-hidden>
-                    {[0, 150, 300].map((d) => (
-                      <span key={d} className="h-1.5 w-1.5 animate-bounce rounded-full bg-subtle" style={{ animationDelay: `${d}ms` }} />
-                    ))}
-                  </span>
-                  Searching your documents and writing an answer…
-                </div>
+                <Waiting className="pt-1.5">Searching your documents and writing an answer…</Waiting>
               </div>
             )}
             <div ref={bottom} />
@@ -414,6 +516,30 @@ function AssistantAvatar() {
   )
 }
 
+// Three bouncing dots and what we are waiting for.
+function Waiting({ children, className = '' }: { children: string; className?: string }) {
+  return (
+    <div className={`flex items-center gap-2 text-sm text-muted ${className}`}>
+      <span className="flex gap-1" aria-hidden>
+        {[0, 150, 300].map((d) => (
+          <span key={d} className="h-1.5 w-1.5 animate-bounce rounded-full bg-subtle" style={{ animationDelay: `${d}ms` }} />
+        ))}
+      </span>
+      {children}
+    </div>
+  )
+}
+
+// react-markdown never renders raw HTML from the answer, so a model reply
+// can't inject scripts into the page.
+function AnswerText({ text }: { text: string }) {
+  return (
+    <div className="prose prose-sm max-w-none">
+      <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+    </div>
+  )
+}
+
 function UserMessage({ text }: { text: string }) {
   return (
     <div className="flex justify-end">
@@ -454,11 +580,7 @@ function Answer({ message, workspaceId }: { message: Message; workspaceId: numbe
     <div id={`answer-${message.id}`} className="flex scroll-mt-4 gap-3">
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
-        {/* react-markdown never renders raw HTML from the answer, so a model
-            reply can't inject scripts into the page. */}
-        <div className="prose prose-sm max-w-none">
-          <Markdown remarkPlugins={[remarkGfm]}>{message.content}</Markdown>
-        </div>
+        <AnswerText text={message.content} />
         {message.sources && message.sources.length > 0 && <Sources sources={message.sources} workspaceId={workspaceId} />}
         <div className="mt-2">
           <button

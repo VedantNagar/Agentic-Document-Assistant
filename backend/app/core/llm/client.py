@@ -11,8 +11,10 @@ pairs and return the first answer we get. Ollama sits last because it is
 slow on CPU but private and unlimited.
 """
 
+import json
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import httpx
@@ -89,33 +91,73 @@ def _cooldown_seconds(response: httpx.Response) -> float:
         return settings.LLM_COOLDOWN_SECONDS
 
 
-def _call(target: Target, messages: list[dict]) -> str:
-    headers = {"Authorization": f"Bearer {target.api_key}"} if target.api_key else {}
-    payload = {"model": target.model, "messages": messages, "stream": False}
+def _stream(target: Target, messages: list[dict]) -> Iterator[str]:
+    """
+    Yield one model's answer piece by piece, as the model writes it.
 
-    response = httpx.post(
+    The provider keeps the response open and sends lines such as
+        data: {"choices": [{"delta": {"content": "The lease"}}]}
+    ending with "data: [DONE]". Reasoning models send their hidden thinking in
+    a separate "reasoning" field, which we ignore.
+    """
+    headers = {"Authorization": f"Bearer {target.api_key}"} if target.api_key else {}
+    payload = {"model": target.model, "messages": messages, "stream": True}
+
+    with httpx.stream(
+        "POST",
         f"{target.base_url}/chat/completions",
         json=payload,
         headers=headers,
         timeout=target.timeout,
-    )
-    if response.status_code == 429:
-        _cooldown_until[target.name] = time.monotonic() + _cooldown_seconds(response)
-    response.raise_for_status()
+    ) as response:
+        if response.status_code == 429:
+            _cooldown_until[target.name] = time.monotonic() + _cooldown_seconds(response)
+        if response.is_error:
+            response.read()  # a streamed body is not loaded by itself, and the log wants it
+        response.raise_for_status()
 
-    content = response.json()["choices"][0]["message"].get("content")
-    if not content or not content.strip():
-        # Reasoning models occasionally return only their hidden reasoning.
-        raise ValueError("empty answer")
-    return content
+        started = False
+        for line in response.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:"):].strip()
+            if data == "[DONE]":
+                if not started:
+                    # Reasoning models occasionally return only their hidden reasoning.
+                    raise ValueError("empty answer")
+                return
+
+            event = json.loads(data)
+            if event.get("error"):
+                # The status was already sent as 200, so a late failure arrives as an event.
+                raise ValueError(f"error while answering: {str(event['error'])[:200]}")
+            choices = event.get("choices")
+            text = choices[0].get("delta", {}).get("content") if choices else None
+            if not text:
+                continue
+            if not started:
+                # Blank lines before the first word don't count as an answer.
+                text = text.lstrip()
+                if not text:
+                    continue
+                started = True
+            yield text
+
+        # No [DONE]: the connection was cut. Half a legal answer can read like
+        # a complete one, so it must not be accepted.
+        raise ValueError("answer was cut off")
 
 
-def chat(messages: list[dict]) -> str:
+def stream_chat(messages: list[dict]) -> Iterator[str | None]:
     """
-    Send the conversation to the first model in the chain that answers.
+    Yield the answer in pieces from the first model in the chain that works.
 
     messages format (OpenAI style):
         [{"role": "system" | "user" | "assistant", "content": "..."}, ...]
+
+    Yields None when a model breaks down after it already produced text: the
+    caller must throw away what it has, because the next model starts over.
+    Raises LLMUnavailableError when no model gave a complete answer.
     """
     targets = _targets()
     if not targets:
@@ -128,17 +170,27 @@ def chat(messages: list[dict]) -> str:
 
         logger.info(f"Calling {target.name} messages={len(messages)}")
         start = time.monotonic()
+        first_word_at: float | None = None
+        length = 0
         try:
-            reply = _call(target, messages)
+            for piece in _stream(target, messages):
+                if first_word_at is None:
+                    first_word_at = time.monotonic()
+                length += len(piece)
+                yield piece
         except httpx.HTTPStatusError as exc:
             # Log only the status and a short body: the body never contains our key.
             logger.warning(f"{target.name} failed: HTTP {exc.response.status_code} {exc.response.text[:200]}")
-            continue
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            logger.warning(f"{target.name} failed: {type(exc).__name__}: {exc}")
-            continue
+            logger.warning(f"{target.name} failed after {length} chars: {type(exc).__name__}: {exc}")
+        else:
+            logger.info(
+                f"{target.name} replied ({length} chars) in {time.monotonic() - start:.1f}s, "
+                f"first words after {first_word_at - start:.1f}s"
+            )
+            return
 
-        logger.info(f"{target.name} replied ({len(reply)} chars) in {time.monotonic() - start:.1f}s")
-        return reply
+        if length:
+            yield None
 
     raise LLMUnavailableError("All configured language models failed or are rate-limited.")

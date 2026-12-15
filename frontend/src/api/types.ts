@@ -59,6 +59,13 @@ export interface Message {
   created_at: string
 }
 
+// What the backend sends while it writes an answer (send_message in chat.py).
+export type AnswerEvent =
+  | { type: 'text'; text: string } // the next piece of the answer
+  | { type: 'restart' } // the model broke down; another one starts over
+  | { type: 'done'; message: Message } // the complete, saved answer
+  | { type: 'error'; detail: string } // no answer; the question was removed
+
 export interface TokenResponse {
   access_token: string
   token_type: string

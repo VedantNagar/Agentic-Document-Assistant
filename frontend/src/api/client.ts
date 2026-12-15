@@ -52,7 +52,8 @@ const SERVER_DOWN_MESSAGE = 'The server is not responding right now. Please try 
 export const SESSION_EXPIRED_KEY = 'sessionExpired'
 
 // Sends the request and turns any failure into an ApiError with a readable
-// message. Shared by api() (JSON) and apiBlob() (files).
+// message. Shared by api() (JSON), apiBlob() (files) and
+// apiEvents() (answers that arrive in pieces).
 async function request(path: string, options: RequestInit): Promise<Response> {
   const headers = new Headers(options.headers)
   const token = tokenStore.get()
@@ -71,7 +72,9 @@ async function request(path: string, options: RequestInit): Promise<Response> {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && token) {
+    // Only if the rejected token is still the current one: when several requests
+    // fail together, a late one must not log out someone who just logged in again.
+    if (response.status === 401 && token && token === tokenStore.get()) {
       tokenStore.clear()
       sessionStorage.setItem(SESSION_EXPIRED_KEY, '1')
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
@@ -102,4 +105,32 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 // <a href> can't send, so the file is fetched here and handed to the browser.
 export async function apiBlob(path: string): Promise<Blob> {
   return (await request(path, {})).blob()
+}
+
+// For answers that arrive in pieces. The backend sends Server-Sent Events:
+// each is a line "data: {json}" followed by a blank line. The browser's own
+// EventSource can't send a POST or our token, so the response is read by hand.
+export async function* apiEvents<T>(path: string, options: RequestInit): AsyncGenerator<T> {
+  const response = await request(path, options)
+  if (!response.body) return
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>
+    try {
+      chunk = await reader.read()
+    } catch {
+      return // Connection lost. The caller sees that no final event arrived.
+    }
+    if (chunk.done) return
+    // The network cuts the data anywhere, even inside a character such as "₹",
+    // so keep the unfinished end in the buffer until the rest arrives.
+    buffer += decoder.decode(chunk.value, { stream: true })
+    const events = buffer.split('\n\n')
+    buffer = events.pop() ?? ''
+    for (const event of events) {
+      if (event.startsWith('data:')) yield JSON.parse(event.slice('data:'.length)) as T
+    }
+  }
 }
