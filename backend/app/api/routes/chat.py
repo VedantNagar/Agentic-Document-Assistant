@@ -15,7 +15,7 @@ from app.database.connection import SessionLocal, get_db
 from app.database.models.chat import Chat
 from app.database.models.document import Document
 from app.database.models.message import Message
-from app.database.models.timeline import Fact, Timeline
+from app.database.models.timeline import Correction, Fact, Timeline
 from app.database.models.user import User
 from app.database.models.workspace import Workspace
 from app.database.schemas.chat import (
@@ -27,7 +27,7 @@ from app.database.schemas.chat import (
 )
 from app.core.rag.retriever import retrieve
 from app.core.rag.prompt import build_messages
-from app.core.rag.references import notes_by_page
+from app.core.rag.references import corrections_by_page, notes_by_page
 from app.core.llm.client import LLMUnavailableError, stream_chat
 from app.core.llm.generation import AnswerStopped, Generation, register, stop_chat, unregister
 from app.core.vectorstore.store import get_vector_store
@@ -178,7 +178,7 @@ def _with_source_details(workspace_id: int, messages: list[Message], db: Session
     return responses
 
 
-def _sources(chunks: list[dict]) -> list[dict]:
+def _sources(chunks: list[dict], corrections: dict[tuple[int, int], list[dict]]) -> list[dict]:
     """
     One source per page, holding every passage used from that page. Keeping only
     the first would sometimes hide the very passage the answer is based on.
@@ -197,6 +197,8 @@ def _sources(chunks: list[dict]) -> list[dict]:
                 "filename": c["filename"],
                 "excerpt": excerpt,
             }
+            if key in corrections:
+                pages[key]["corrections"] = corrections[key]
     return list(pages.values())
 
 
@@ -365,14 +367,21 @@ def send_message(
             for c in chunks:
                 c["filename"] = filenames.get(c["document_id"], "Document")
 
-            # What the Timeline found out about who is meant, for documents it has read.
+            # What the Timeline found out about who is meant, for documents it has
+            # read, and what the user corrected there.
             facts = (
-                db.query(Timeline.document_id, Fact.page_number, Fact.text, Fact.quote)
-                .join(Fact)
+                db.query(
+                    Timeline.document_id, Fact.page_number, Fact.text, Fact.date, Fact.quote,
+                    Correction.text.label("correction_text"), Correction.date.label("correction_date"),
+                )
+                .join(Fact, Fact.timeline_id == Timeline.id)
+                .outerjoin(Correction, Correction.fact_id == Fact.id)
                 .filter(Timeline.document_id.in_(doc_ids), Fact.page_number.in_({c["page_number"] for c in chunks}))
                 .order_by(Fact.id)
                 .all()
             )
+
+            corrections = corrections_by_page(facts)
 
             # 4. Build the full prompt and call the LLM.
             messages = build_messages(
@@ -380,6 +389,7 @@ def send_message(
                 context_chunks=chunks,
                 history=history,
                 notes=notes_by_page(facts),
+                corrections=corrections,
             )
             # Hand the database connection back while we wait: a slow model can take
             # minutes, and there are only a few connections to share.
@@ -390,7 +400,7 @@ def send_message(
             # "no model available" can still be a proper 503.
             pieces = chain([next(pieces)], pieces)
 
-            sources = _sources(chunks)
+            sources = _sources(chunks, corrections)
     except Exception as exc:
         # No answer is coming, so don't leave the question behind.
         unregister(chat_id, generation)

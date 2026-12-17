@@ -1,4 +1,4 @@
-from app.core.rag.references import RULE
+from app.core.rag.references import CORRECTION_RULE, RULE
 
 SYSTEM_PROMPT = """You are a legal research assistant. Your job is to answer questions \
 about legal documents — writ petitions, court orders, affidavits, judgments, and similar material.
@@ -58,6 +58,7 @@ def build_messages(
     context_chunks: list[dict],
     history: list[dict],
     notes: dict[tuple[int, int], str] | None = None,
+    corrections: dict[tuple[int, int], list[dict]] | None = None,
 ) -> list[dict]:
     """
     Assemble the full message list to send to the LLM.
@@ -72,10 +73,15 @@ def build_messages(
     not just what fits around the latest user message.
     """
 
-    # Only the notes of pages that were found; see references.py.
-    notes = notes or {}
+    # Only for pages that were found; see references.py.
+    notes, corrections = notes or {}, corrections or {}
     pages = in_reading_order(context_chunks)
-    has_notes = any((c["document_id"], c["page_number"]) in notes for c in pages)
+    found = {(c["document_id"], c["page_number"]) for c in pages}
+    rules = [SYSTEM_PROMPT]
+    if found & notes.keys():
+        rules.append(RULE)
+    if found & corrections.keys():
+        rules.append(CORRECTION_RULE)
 
     # Label each chunk with its file AND page: with several documents in a
     # workspace, "Page 4" alone is ambiguous and so would the citations be.
@@ -84,12 +90,16 @@ def build_messages(
             f"[{c.get('filename', 'Document')}, Page {c['page_number']}]",
             c["text"],
             notes.get((c["document_id"], c["page_number"])),
+            *(
+                f'Correction: "{x["quote"]}" The user checked this: {x["text"]}'
+                for x in corrections.get((c["document_id"], c["page_number"]), [])
+            ),
         ]))
         for c in pages
     )
 
     system_content = (
-        f"{SYSTEM_PROMPT}\n{RULE if has_notes else ''}\n"
+        "\n".join(rules) + "\n\n"
         f"--- DOCUMENT CONTEXT ---\n"
         f"{context_text}\n"
         f"--- END CONTEXT ---"

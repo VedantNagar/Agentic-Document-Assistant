@@ -67,10 +67,23 @@ export function unclearReference(answer: string, sources: Source[]): UnclearRefe
       const before = i > 0 ? names(passage[i - 1]) : []
       if (before.length === 1 && text.includes(before[0])) continue
 
+      // The user already settled who is meant, and the answer follows that.
+      if (source.corrections?.some((c) => follows(around, passage[i], c))) continue
+
       return { sentence: passage[i].trim(), source }
     }
   }
   return null
+}
+
+/** Does the answer have what the correction adds to this sentence, usually the name? */
+function follows(answer: string, sentence: string, correction: { quote: string; text: string }): boolean {
+  const inSentence = new Set(keywords(sentence))
+  const quoted = keywords(correction.quote)
+  if (!quoted.length || quoted.filter((w) => inSentence.has(w)).length < 0.6 * quoted.length) return false
+  const inAnswer = new Set(keywords(answer))
+  const added = keywords(correction.text).filter((w) => !inSentence.has(w) && !COMMON.has(w))
+  return added.length > 0 && added.every((w) => inAnswer.has(w))
 }
 
 /** Where the answer uses most of these words within one sentence, or null. */

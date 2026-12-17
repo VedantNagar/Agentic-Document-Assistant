@@ -209,18 +209,25 @@ def _is_specific(text: str, quote: str) -> bool:
     return bool(re.search(r"\b(he|she|it|they|said)\b(?! is (further )?(submitted|well settled))", quote, re.I)) and _has_name(text)
 
 
-def _date(value: object, part: Part) -> str | None:
-    """A date in the right form whose year appears in the text, or None."""
-    match = re.fullmatch(r"(\d{4})(?:-(\d\d)(?:-(\d\d))?)?", str(value or "").strip())
+def is_date(value: str) -> bool:
+    """A date that exists, as "2021-03-19", "2021-03" or "2021"."""
+    match = re.fullmatch(r"([12][0-9]{3})(?:-([0-9]{2})(?:-([0-9]{2}))?)?", value)
     if not match:
-        return None
+        return False
     year, month, day = match.groups()
     if month and not 1 <= int(month) <= 12:
+        return False
+    return not day or 1 <= int(day) <= monthrange(int(year), int(month))[1]
+
+
+def _date(value: object, part: Part) -> str | None:
+    """A date in the right form whose year appears in the text, or None."""
+    date = str(value or "").strip()
+    if not is_date(date):
         return None
-    if day and not 1 <= int(day) <= monthrange(int(year), int(month))[1]:
-        return None
+    year = date[:4]
     text = part.context + " ".join(p.text for p in part.pages)
     # "2021", or "21" at the end of a short date such as 3.2.21
     if not re.search(rf"(?<!\d){year}(?!\d)|[./-]{year[2:]}(?!\d)", text):
         return None
-    return match.group(0)
+    return date

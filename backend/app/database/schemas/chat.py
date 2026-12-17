@@ -34,6 +34,11 @@ class MessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+class SourceCorrection(BaseModel):
+    quote: str
+    text: str
+
+
 class SourceCitation(BaseModel):
     document_id: int
     page_number: int
@@ -42,6 +47,8 @@ class SourceCitation(BaseModel):
     filename: str | None = None
     # The passage the answer was based on, so the user can check it.
     excerpt: str | None = None
+    # Facts on this page that the user had corrected when this was answered.
+    corrections: list[SourceCorrection] | None = None
 
 
 class MessageResponse(BaseModel):

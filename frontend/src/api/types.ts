@@ -48,6 +48,8 @@ export interface Source {
   // Missing on answers saved before the backend started storing them.
   filename?: string | null
   excerpt?: string | null
+  // Facts on this page that the user had corrected when this was answered.
+  corrections?: { quote: string; text: string }[] | null
 }
 
 export interface Message {
@@ -78,6 +80,7 @@ export interface Fact {
   date: string | null // "2021-03-19", "2021-03" or "2021"
   text: string
   quote: string
+  original: { text: string; date: string | null } | null // the AI's version, if the user corrected it
 }
 
 export interface Timeline {

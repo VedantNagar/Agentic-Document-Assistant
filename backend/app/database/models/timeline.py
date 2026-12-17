@@ -55,3 +55,24 @@ class Fact(Base):
     quote = Column(String, nullable=False)
 
     timeline = relationship("Timeline", back_populates="facts")
+
+    correction = relationship("Correction", back_populates="fact", uselist=False, cascade="all, delete-orphan")
+
+
+class Correction(Base):
+    """
+    What the user wrote in place of a fact. Kept apart from it, so the AI's
+    version can be restored and it stays clear who wrote what.
+    """
+
+    __tablename__ = "corrections"
+
+    # The fact's own id: a fact has at most one correction.
+    fact_id = Column(Integer, ForeignKey("facts.id"), primary_key=True, autoincrement=False)
+
+    text = Column(String, nullable=False)
+
+    # Same form as Fact.date
+    date = Column(String(10), nullable=True)
+
+    fact = relationship("Fact", back_populates="correction")

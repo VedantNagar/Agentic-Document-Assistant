@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { CalendarDays, CheckCircle2, FileText, Loader2, Quote, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { CalendarDays, CheckCircle2, FileText, Loader2, Pencil, Quote, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
 import type { Fact, Timeline, TimelineDocument } from '../api/types'
 import { formatPartialDate, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
-import { focusRing } from './styles'
-import { Button, Card, ErrorMessage } from './ui'
+import { focusRing, inputClass } from './styles'
+import { Button, Card, ErrorMessage, Input } from './ui'
 
 const POLL_MS = 3000
 
@@ -48,6 +48,11 @@ export function TimelinePanel({
   useEffect(() => {
     if (visible) load()
   }, [visible, documentsKey, load])
+
+  // The fact to go to once its form is closed: a corrected date can move it to
+  // another year, where the user would have to look for it.
+  const [focusId, setFocusId] = useState<number | null>(null)
+  const list = { workspaceId, focusId, onFocus: setFocusId, onChanged: load }
 
   // Reading takes minutes, so look for new facts while the tab is open.
   const running = timeline?.documents.some(isRunning) ?? false
@@ -113,6 +118,7 @@ export function TimelinePanel({
               key={d.document_id}
               doc={d}
               count={timeline.facts.filter((f) => f.document_id === d.document_id).length}
+              corrected={timeline.facts.filter((f) => f.document_id === d.document_id && f.original).length}
               onStart={() => change(d.document_id, 'POST')}
               onRemove={() => change(d.document_id, 'DELETE')}
             />
@@ -125,7 +131,7 @@ export function TimelinePanel({
       {timeline.facts.length > 0 && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-muted">Written by AI and not always complete. Check the page before relying on an entry.</p>
+            <p className="text-sm text-muted">Written by AI and not always complete. Check the page before relying on an entry, and correct it if it is wrong: the chat uses your corrections.</p>
             {withFacts.length > 1 && (
               <select
                 aria-label="Show facts from"
@@ -146,13 +152,13 @@ export function TimelinePanel({
           {years.map((year) => (
             <div key={year}>
               <h2 className="font-serif text-lg font-semibold text-fg">{year}</h2>
-              <FactList facts={dated.filter((f) => f.date!.startsWith(year))} workspaceId={workspaceId} />
+              <FactList facts={dated.filter((f) => f.date!.startsWith(year))} {...list} />
             </div>
           ))}
           {undated.length > 0 && (
             <div>
               <h2 className="font-serif text-lg font-semibold text-fg">Other facts, without a date</h2>
-              <FactList facts={undated} workspaceId={workspaceId} />
+              <FactList facts={undated} {...list} />
             </div>
           )}
         </>
@@ -164,15 +170,18 @@ export function TimelinePanel({
 function DocumentRow({
   doc,
   count,
+  corrected,
   onStart,
   onRemove,
 }: {
   doc: TimelineDocument
   count: number
+  corrected: number // facts the user corrected
   onStart: () => Promise<void>
   onRemove: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const run = async (action: () => Promise<void>) => {
     setBusy(true)
     await action()
@@ -213,7 +222,8 @@ function DocumentRow({
         )}
         {doc.status !== 'none' && doc.status !== 'unavailable' && (
           <button
-            onClick={() => run(onRemove)}
+            // The AI's facts can be read again; the user's own work can't.
+            onClick={() => (corrected ? setConfirming(true) : run(onRemove))}
             disabled={busy}
             aria-label={`${isRunning(doc) ? 'Stop reading' : 'Remove'} ${doc.filename}`}
             title={isRunning(doc) ? 'Stop and remove from the timeline' : 'Remove from the timeline (the document stays)'}
@@ -223,22 +233,41 @@ function DocumentRow({
           </button>
         )}
       </div>
+      {confirming && corrected > 0 && (
+        <div role="alert" className="ml-7 mt-2 flex flex-wrap items-center gap-2 text-sm text-fg">
+          <p className="w-full">This also deletes your {plural(corrected, 'correction')}. Corrections do not come back when the document is read again.</p>
+          <Button variant="danger" size="sm" loading={busy} onClick={() => run(onRemove).then(() => setConfirming(false))}>
+            Remove all facts
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </div>
+      )}
       {doc.note && <p className="ml-7 mt-1 text-xs text-warning-text">{doc.note}</p>}
     </li>
   )
 }
 
-function FactList({ facts, workspaceId }: { facts: Fact[]; workspaceId: number }) {
+interface FactListProps {
+  workspaceId: number
+  focusId: number | null
+  onFocus: (factId: number | null) => void
+  onChanged: () => Promise<void>
+}
+
+function FactList({ facts, ...props }: { facts: Fact[] } & FactListProps) {
   return (
     <ol className="mt-3 space-y-4 border-l-2 border-line pl-5">
       {facts.map((f) => (
-        <FactItem key={f.id} fact={f} workspaceId={workspaceId} />
+        <FactItem key={f.id} fact={f} {...props} />
       ))}
     </ol>
   )
 }
 
-function FactItem({ fact, workspaceId }: { fact: Fact; workspaceId: number }) {
+function FactItem({ fact, workspaceId, focusId, onFocus, onChanged }: { fact: Fact } & FactListProps) {
+  const [editing, setEditing] = useState(false)
   const [showQuote, setShowQuote] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const link = `inline-flex min-w-0 items-center gap-1 rounded text-subtle hover:text-primary-text ${focusRing}`
@@ -252,8 +281,27 @@ function FactItem({ fact, workspaceId }: { fact: Fact; workspaceId: number }) {
     }
   }
 
+  const item = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (editing || focusId !== fact.id) return
+    item.current?.focus()
+    onFocus(null)
+  }, [editing, focusId, fact.id, onFocus])
+
+  if (editing) {
+    const close = () => {
+      setEditing(false)
+      onFocus(fact.id)
+    }
+    return (
+      <li>
+        <FactForm fact={fact} workspaceId={workspaceId} onClose={close} onChanged={onChanged} />
+      </li>
+    )
+  }
+
   return (
-    <li>
+    <li ref={item} tabIndex={-1} className={`rounded ${focusRing}`}>
       {fact.date && (
         <p className="flex items-center gap-1.5 text-sm font-medium text-primary-text">
           <CalendarDays className="h-3.5 w-3.5" aria-hidden />
@@ -271,9 +319,133 @@ function FactItem({ fact, workspaceId }: { fact: Fact; workspaceId: number }) {
           <Quote className="h-3.5 w-3.5" aria-hidden />
           {showQuote ? 'Hide quote' : 'Show quote'}
         </button>
+        <button onClick={() => setEditing(true)} aria-label={`Edit: ${fact.text}`} className={link}>
+          <Pencil className="h-3.5 w-3.5" aria-hidden />
+          Edit
+        </button>
+        {fact.original && <span className="font-medium text-primary-text">Edited by you</span>}
       </div>
       {showQuote && <blockquote className="mt-2 rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-2 text-sm text-muted">{fact.quote}</blockquote>}
       {error && <p role="alert" className="mt-1 text-xs text-danger-text">{error}</p>}
     </li>
+  )
+}
+
+const MONTHS = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString('en-IN', { month: 'long' }))
+
+// Day, month and year are separate fields because documents often give only a
+// month or a year, which the browser's own date picker can't hold.
+function FactForm({ fact, workspaceId, onClose, onChanged }: { fact: Fact; workspaceId: number; onClose: () => void; onChanged: () => Promise<void> }) {
+  const id = useId()
+  const [text, setText] = useState(fact.text)
+  const [parts, setParts] = useState(() => {
+    const [year = '', month = '', day = ''] = fact.date?.split('-') ?? []
+    return { year, month, day: day.replace(/^0/, '') }
+  })
+  const [busy, setBusy] = useState<'save' | 'delete' | 'restore' | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const part = (name: keyof typeof parts) => ({
+    value: parts[name],
+    onChange: (e: { target: { value: string } }) => setParts({ ...parts, [name]: e.target.value.trim() }),
+  })
+
+  const send = async (action: 'save' | 'delete' | 'restore', version?: { text: string; date: string | null }) => {
+    setError(null)
+    setBusy(action)
+    try {
+      await api<void>(`/workspaces/${workspaceId}/documents/${fact.document_id}/facts/${fact.id}`, {
+        method: version ? 'PUT' : 'DELETE',
+        body: version && JSON.stringify(version),
+      })
+      await onChanged()
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Please try again.')
+      setBusy(null)
+    }
+  }
+
+  const save = (e: FormEvent) => {
+    e.preventDefault()
+    const { year, month, day } = parts
+    if (year && !/^[12]\d{3}$/.test(year)) return setError('Write the year with four digits, for example 2021.')
+    if (month && !year) return setError('Add the year, or clear the month.')
+    if (day && !month) return setError('Choose the month, or clear the day.')
+    if (day && !/^\d{1,2}$/.test(day)) return setError('Write the day as a number, for example 19.')
+    if (day && new Date(Number(year), Number(month) - 1, Number(day)).getMonth() !== Number(month) - 1) return setError('This date does not exist.')
+    send('save', { text, date: [year, month, day && day.padStart(2, '0')].filter(Boolean).join('-') || null })
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-3 rounded-lg border border-line bg-surface p-4">
+      <div>
+        <label htmlFor={`${id}-text`} className="block text-sm font-medium text-fg">
+          Fact
+        </label>
+        <textarea id={`${id}-text`} autoFocus required maxLength={1000} rows={3} value={text} onChange={(e) => setText(e.target.value)} className={`mt-1.5 ${inputClass}`} />
+      </div>
+      <fieldset>
+        <legend className="text-sm font-medium text-fg">Date</legend>
+        <div className="mt-1.5 flex flex-wrap gap-2">
+          <div className="w-16">
+            <Input aria-label="Day" placeholder="Day" inputMode="numeric" maxLength={2} {...part('day')} />
+          </div>
+          <div className="w-36">
+            <select aria-label="Month" className={inputClass} {...part('month')}>
+              <option value="">Month</option>
+              {MONTHS.map((name, i) => (
+                <option key={name} value={String(i + 1).padStart(2, '0')}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="w-20">
+            <Input aria-label="Year" placeholder="Year" inputMode="numeric" maxLength={4} {...part('year')} />
+          </div>
+        </div>
+        <p className="mt-1 text-xs text-subtle">Leave out what the document does not say.</p>
+      </fieldset>
+      <p className="text-sm text-muted">
+        The document says (p. {fact.page_number}): “{fact.quote}”
+      </p>
+      {fact.original && (
+        <p className="text-sm text-muted">
+          The AI wrote: “{fact.original.text}” {fact.original.date ? `(${formatPartialDate(fact.original.date)})` : '(no date)'}
+        </p>
+      )}
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+      <div className="flex flex-wrap gap-2">
+        {confirming ? (
+          <>
+            <p className="w-full text-sm text-fg">Delete this fact? Only reading the document again can bring it back.</p>
+            <Button type="button" variant="danger" size="sm" loading={busy === 'delete'} disabled={busy !== null} onClick={() => send('delete')}>
+              Delete fact
+            </Button>
+            <Button type="button" variant="secondary" size="sm" disabled={busy !== null} onClick={() => setConfirming(false)}>
+              Keep it
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button type="submit" size="sm" loading={busy === 'save'} disabled={busy !== null || !text.trim()}>
+              Save
+            </Button>
+            <Button type="button" variant="secondary" size="sm" disabled={busy !== null} onClick={onClose}>
+              Cancel
+            </Button>
+            {fact.original && (
+              <Button type="button" variant="ghost" size="sm" loading={busy === 'restore'} disabled={busy !== null} onClick={() => send('restore', fact.original!)}>
+                Use the AI's version
+              </Button>
+            )}
+            <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={() => setConfirming(true)}>
+              Delete
+            </Button>
+          </>
+        )}
+      </div>
+    </form>
   )
 }
