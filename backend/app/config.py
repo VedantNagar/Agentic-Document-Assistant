@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     # about as much text as 5 x 1000, so it costs no more of the free limits.
     RAG_TOP_K: int = 12
 
+    # Lets the chat look again before it answers: in the Timeline, or with other
+    # words. Simple questions still take one request, others up to three.
+    AGENT_ENABLED: bool = False
+
     # How many past messages to include in the LLM conversation history.
     # Keeps the prompt from growing unbounded in long chats.
     CHAT_HISTORY_LIMIT: int = 10

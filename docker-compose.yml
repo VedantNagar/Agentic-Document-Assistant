@@ -61,6 +61,7 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODELS: ${OPENROUTER_MODELS:-}
       CHAT_HISTORY_LIMIT: 10
+      AGENT_ENABLED: ${AGENT_ENABLED:-false}
       # Linux paths — no need for Windows-style paths like C:\Program Files\...
       TESSERACT_CMD: ""
       POPPLER_PATH: ""

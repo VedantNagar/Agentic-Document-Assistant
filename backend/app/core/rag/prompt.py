@@ -59,6 +59,7 @@ def build_messages(
     history: list[dict],
     notes: dict[tuple[int, int], str] | None = None,
     corrections: dict[tuple[int, int], list[dict]] | None = None,
+    timeline: str = "",
 ) -> list[dict]:
     """
     Assemble the full message list to send to the LLM.
@@ -97,6 +98,12 @@ def build_messages(
         ]))
         for c in pages
     )
+
+    if timeline:
+        context_text += (
+            "\n\n--- TIMELINE ---\nFacts saved from an earlier reading of whole documents. "
+            f"Cite the file and page of each one you use.\n\n{timeline}"
+        )
 
     system_content = (
         "\n".join(rules) + "\n\n"

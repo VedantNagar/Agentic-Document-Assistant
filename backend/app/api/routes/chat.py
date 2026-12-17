@@ -1,7 +1,7 @@
 import json
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from itertools import chain
 from queue import SimpleQueue
 
@@ -13,9 +13,7 @@ from app.auth.dependencies import get_current_user
 from app.config import settings
 from app.database.connection import SessionLocal, get_db
 from app.database.models.chat import Chat
-from app.database.models.document import Document
 from app.database.models.message import Message
-from app.database.models.timeline import Correction, Fact, Timeline
 from app.database.models.user import User
 from app.database.models.workspace import Workspace
 from app.database.schemas.chat import (
@@ -25,10 +23,9 @@ from app.database.schemas.chat import (
     MessageRequest,
     MessageResponse,
 )
-from app.core.rag.retriever import retrieve
-from app.core.rag.prompt import build_messages
-from app.core.rag.references import corrections_by_page, notes_by_page
-from app.core.llm.client import LLMUnavailableError, stream_chat
+from app.core.agent.agent import Step, answer
+from app.core.agent.evidence import EXCERPT_CHARS, Evidence
+from app.core.llm.client import LLMUnavailableError
 from app.core.llm.generation import AnswerStopped, Generation, register, stop_chat, unregister
 from app.core.vectorstore.store import get_vector_store
 
@@ -41,9 +38,6 @@ LLM_BUSY_MESSAGE = "All language models are busy or unavailable right now. Pleas
 # also there when the answer is copied or reopened later: half a legal answer
 # can read like a complete one.
 STOPPED_NOTE = "\n\n*(Stopped before the answer was finished.)*"
-
-# Enough of a chunk to recognise the passage, without bloating every saved message.
-EXCERPT_CHARS = 500
 
 
 router = APIRouter(
@@ -178,30 +172,6 @@ def _with_source_details(workspace_id: int, messages: list[Message], db: Session
     return responses
 
 
-def _sources(chunks: list[dict], corrections: dict[tuple[int, int], list[dict]]) -> list[dict]:
-    """
-    One source per page, holding every passage used from that page. Keeping only
-    the first would sometimes hide the very passage the answer is based on.
-    """
-    pages: dict[tuple[int, int], dict] = {}
-    for c in chunks:
-        key = (c["document_id"], c["page_number"])
-        excerpt = c["text"][:EXCERPT_CHARS]
-        if key in pages:
-            pages[key]["excerpt"] += "\n\n…" + excerpt
-        else:
-            pages[key] = {
-                "document_id": c["document_id"],
-                "page_number": c["page_number"],
-                "chunk_index": c["chunk_index"],
-                "filename": c["filename"],
-                "excerpt": excerpt,
-            }
-            if key in corrections:
-                pages[key]["corrections"] = corrections[key]
-    return list(pages.values())
-
-
 def _delete_question(question_id: int, db: Session) -> None:
     """Drop an unanswered question so the chat history stays consistent."""
     db.query(Message).filter(Message.id == question_id).delete()
@@ -212,8 +182,8 @@ def _write_answer(
     chat_id: int,
     question_id: int,
     generation: Generation,
-    pieces: Iterator[str | None],
-    sources: list[dict],
+    pieces: Iterator[str | None | Step],
+    sources: Callable[[], list[dict]],
     events: SimpleQueue,
 ) -> None:
     """
@@ -230,7 +200,9 @@ def _write_answer(
         answer = ""
         try:
             for piece in pieces:
-                if piece is None:  # this model broke down; another one starts over
+                if isinstance(piece, Step):
+                    events.put({"type": "step", "text": piece.text})
+                elif piece is None:  # this model broke down; another one starts over
                     answer = ""
                     events.put({"type": "restart"})
                 else:
@@ -243,7 +215,7 @@ def _write_answer(
                 return
             answer = answer.rstrip() + STOPPED_NOTE
 
-        message = Message(chat_id=chat_id, role="assistant", content=answer, sources=sources)
+        message = Message(chat_id=chat_id, role="assistant", content=answer, sources=sources())
         db.add(message)
         db.commit()
         db.refresh(message)
@@ -301,13 +273,15 @@ def send_message(
 
     Flow:
       1. Save the user's message to DB.
-      2. Retrieve top-k relevant chunks from ChromaDB (filtered by workspace).
-      3. Build the prompt: system + context + conversation history + question.
-      4. Call the LLM and wait for its first words.
+      2. Find the best passages in this workspace (core/agent/evidence.py).
+      3. Collect the last messages of the chat.
+      4. Call the LLM and wait for its first words. With the agent switched on,
+         it may look in the Timeline or search again first (core/agent/agent.py).
       5. Stream the answer while it is written; save it with its sources at the end.
 
     The response is a stream of events (Server-Sent Events), each a JSON object:
       {"type": "text", "text": "..."}       the next piece of the answer
+      {"type": "step", "text": "..."}       the agent is looking somewhere else
       {"type": "restart"}                   discard the text so far, it starts over
       {"type": "done", "message": {...}}    the saved answer
       {"type": "stopped"}                   stopped before any text; the question was removed
@@ -324,22 +298,22 @@ def send_message(
     # 1. Persist the user message.
     user_message = Message(chat_id=chat_id, role="user", content=body.content)
     db.add(user_message)
+    db.flush()
+    question_id = user_message.id  # read before the commit, which hands the connection back
     db.commit()
-    question_id = user_message.id
 
     # From here on the Stop button can find this answer.
     generation = register(chat_id)
     try:
-        # 2. Retrieve relevant chunks from the vector store.
-        chunks = retrieve(query=body.content, workspace_id=workspace_id)
+        # 2. Find the passages that fit the question best.
+        evidence = Evidence(workspace_id, body.content)
 
-        if not chunks:
+        if not evidence.chunks:
             # No documents processed yet in this workspace.
-            pieces: Iterator[str | None] = iter([
+            pieces: Iterator[str | None | Step] = iter([
                 "No documents have been processed in this workspace yet. "
                 "Please upload and wait for a document to reach 'ready' status before asking questions."
             ])
-            sources = []
         else:
             # 3. Build conversation history for the LLM (last N turns, oldest first).
             recent_messages = (
@@ -356,51 +330,15 @@ def send_message(
                 if m.id != question_id
             ]
 
-            # Attach file names so the prompt and the citations can say which
-            # document a passage came from, not just its page number.
-            doc_ids = {c["document_id"] for c in chunks}
-            filenames = dict(
-                db.query(Document.id, Document.filename)
-                .filter(Document.id.in_(doc_ids), Document.workspace_id == workspace_id)
-                .all()
-            )
-            for c in chunks:
-                c["filename"] = filenames.get(c["document_id"], "Document")
-
-            # What the Timeline found out about who is meant, for documents it has
-            # read, and what the user corrected there.
-            facts = (
-                db.query(
-                    Timeline.document_id, Fact.page_number, Fact.text, Fact.date, Fact.quote,
-                    Correction.text.label("correction_text"), Correction.date.label("correction_date"),
-                )
-                .join(Fact, Fact.timeline_id == Timeline.id)
-                .outerjoin(Correction, Correction.fact_id == Fact.id)
-                .filter(Timeline.document_id.in_(doc_ids), Fact.page_number.in_({c["page_number"] for c in chunks}))
-                .order_by(Fact.id)
-                .all()
-            )
-
-            corrections = corrections_by_page(facts)
-
-            # 4. Build the full prompt and call the LLM.
-            messages = build_messages(
-                question=body.content,
-                context_chunks=chunks,
-                history=history,
-                notes=notes_by_page(facts),
-                corrections=corrections,
-            )
+            # 4. Let the model answer, or look again first if the agent is on.
             # Hand the database connection back while we wait: a slow model can take
             # minutes, and there are only a few connections to share.
             db.close()
-            generation.start(stream_chat(messages))
+            generation.start(answer(evidence, history, settings.AGENT_ENABLED))
             pieces = iter(generation)
             # Waiting for the first piece here, before the response starts, means
             # "no model available" can still be a proper 503.
             pieces = chain([next(pieces)], pieces)
-
-            sources = _sources(chunks, corrections)
     except Exception as exc:
         # No answer is coming, so don't leave the question behind.
         unregister(chat_id, generation)
@@ -419,7 +357,7 @@ def send_message(
     events = SimpleQueue()
     threading.Thread(
         target=_write_answer,
-        args=(chat_id, question_id, generation, pieces, sources, events),
+        args=(chat_id, question_id, generation, pieces, evidence.sources, events),
         daemon=True,
     ).start()
 

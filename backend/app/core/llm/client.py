@@ -24,6 +24,20 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class ToolCall:
+    """The model asks us to run one of the tools it was offered."""
+
+    name: str
+    arguments: str  # JSON, written by the model, so it can be broken
+
+    def get(self, key: str) -> object:
+        try:
+            return json.loads(self.arguments or "{}").get(key)
+        except (ValueError, AttributeError):
+            return None
+
+
 class LLMUnavailableError(Exception):
     """Raised when every model in the fallback chain failed."""
 
@@ -103,7 +117,7 @@ def _is_too_large(response: httpx.Response) -> bool:
     return "too large" in response.text.lower()
 
 
-def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
+def _stream(target: Target, messages: list[dict], **options) -> Iterator[str | list[ToolCall]]:
     """
     Yield one model's answer piece by piece, as the model writes it.
 
@@ -111,6 +125,8 @@ def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
         data: {"choices": [{"delta": {"content": "The lease"}}]}
     ending with "data: [DONE]". Reasoning models send their hidden thinking in
     a separate "reasoning" field, which we ignore.
+
+    If tools were offered and the model wants some, they come last, as one list.
     """
     headers = {"Authorization": f"Bearer {target.api_key}"} if target.api_key else {}
     payload = {"model": target.model, "messages": messages, "stream": True, **options}
@@ -131,6 +147,7 @@ def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
         response.raise_for_status()
 
         started = cut_off = False
+        calls: dict[int, list[str]] = {}  # position -> [name, arguments]
         for line in response.iter_lines():
             if not line.startswith("data:"):
                 continue
@@ -139,6 +156,9 @@ def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
                 if cut_off:
                     # The hidden thinking counts too, so there may be no text at all.
                     raise AnswerTooLong("answer reached the length limit")
+                if calls:
+                    yield [ToolCall(name, arguments) for name, arguments in calls.values()]
+                    return
                 if not started:
                     # Reasoning models occasionally return only their hidden reasoning.
                     raise ValueError("empty answer")
@@ -151,7 +171,13 @@ def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
             choices = event.get("choices")
             if choices and choices[0].get("finish_reason") == "length":
                 cut_off = True
-            text = choices[0].get("delta", {}).get("content") if choices else None
+            delta = choices[0].get("delta", {}) if choices else {}
+            # A call can arrive in pieces too: first its name, then its arguments.
+            for part in delta.get("tool_calls") or []:
+                call = calls.setdefault(part.get("index", 0), ["", ""])
+                call[0] += part["function"].get("name") or ""
+                call[1] += part["function"].get("arguments") or ""
+            text = delta.get("content")
             if not text:
                 continue
             if not started:
@@ -167,7 +193,14 @@ def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
         raise ValueError("answer was cut off")
 
 
-def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
+def _with_rule(messages: list[dict], rule: str) -> list[dict]:
+    system, *rest = messages
+    return [{**system, "content": f"{system['content']}\n\n{rule}"}, *rest]
+
+
+def stream_chat(
+    messages: list[dict], tools: list[dict] | None = None, tools_rule: str = ""
+) -> Generator[str | None | list[ToolCall], None, None]:
     """
     Yield the answer in pieces from the first model in the chain that works.
 
@@ -177,12 +210,18 @@ def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
     Yields None when a model breaks down after it already produced text: the
     caller must throw away what it has, because the next model starts over.
     Raises LLMUnavailableError when no model gave a complete answer.
+
+    With tools, the last thing yielded can be a list of ToolCall instead of text.
+    tools_rule tells the model when to use them. Both are left out for Ollama's
+    small model, which is too weak to choose.
     """
     targets = _targets()
     if not targets:
         raise LLMUnavailableError("No LLM configured. Set LLM_PROVIDERS and the matching API keys.")
 
-    for target in targets:
+    attempts = [(target, bool(tools) and target.provider != "ollama") for target in targets]
+    while attempts:
+        target, offer_tools = attempts.pop(0)
         if _cooldown_until.get(target.name, 0) > time.monotonic():
             logger.info(f"Skipping {target.name}: rate-limited, cooling down")
             continue
@@ -192,10 +231,16 @@ def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
         first_word_at: float | None = None
         length = 0
         try:
-            for piece in _stream(target, messages):
+            pieces = (
+                _stream(target, _with_rule(messages, tools_rule), tools=tools)
+                if offer_tools
+                else _stream(target, messages)
+            )
+            for piece in pieces:
                 if first_word_at is None:
                     first_word_at = time.monotonic()
-                length += len(piece)
+                if isinstance(piece, str):
+                    length += len(piece)
                 yield piece
         except AnswerTooLong as exc:
             logger.warning(f"{target.name}: {exc} after {length} chars")
@@ -206,6 +251,10 @@ def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
         except httpx.HTTPStatusError as exc:
             # Log only the status and a short body: the body never contains our key.
             logger.warning(f"{target.name} failed: HTTP {exc.response.status_code} {exc.response.text[:200]}")
+            # Groq refuses a tool call that the model wrote wrongly, and some
+            # models know no tools at all. They can still answer without.
+            if offer_tools and exc.response.status_code in (400, 404):
+                attempts.insert(0, (target, False))
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
             logger.warning(f"{target.name} failed after {length} chars: {type(exc).__name__}: {exc}")
         else:

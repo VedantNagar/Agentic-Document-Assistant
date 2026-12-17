@@ -92,6 +92,7 @@ export interface Timeline {
 // What the backend sends while it writes an answer (send_message in chat.py).
 export type AnswerEvent =
   | { type: 'text'; text: string } // the next piece of the answer
+  | { type: 'step'; text: string } // it is looking somewhere else first, e.g. in the Timeline
   | { type: 'restart' } // the model broke down; another one starts over
   | { type: 'done'; message: Message } // the saved answer
   | { type: 'stopped' } // stopped before any text; the question was removed

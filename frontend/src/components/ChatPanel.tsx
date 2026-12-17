@@ -34,6 +34,7 @@ interface Conversation {
 interface Writing {
   chatId: number | null
   text: string
+  step?: string // where it is looking now, until the first words arrive
   stopping?: boolean // Stop was pressed; waiting for the backend to confirm
 }
 
@@ -295,10 +296,16 @@ export function ChatPanel({
           updateMessages(id, (m) => (m.some((x) => x.id === answer.id) ? m : [...m, answer]))
           loadChats() // the backend titles a chat after its first question
         } else {
+          if (event.type === 'step') {
+            const step = event.text
+            setWriting((w) => w && { ...w, step })
+            setAnnouncement(step)
+            continue
+          }
           text = event.type === 'text' ? text + event.text : ''
           redraw ??= setTimeout(() => {
             redraw = undefined
-            setWriting((w) => ({ chatId: id, text, stopping: w?.stopping }))
+            setWriting((w) => ({ chatId: id, text, step: w?.step, stopping: w?.stopping }))
           }, REDRAW_MS)
         }
       }
@@ -433,7 +440,7 @@ export function ChatPanel({
             {((writingHere && !draft) || recovering) && (
               <div className="flex gap-3">
                 <AssistantAvatar />
-                <Waiting className="pt-1.5">Searching your documents and writing an answer…</Waiting>
+                <Waiting className="pt-1.5">{(writingHere && writing.step) || 'Searching your documents and writing an answer…'}</Waiting>
               </div>
             )}
             <div ref={bottom} />
