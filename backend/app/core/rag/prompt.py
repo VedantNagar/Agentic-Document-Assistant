@@ -22,7 +22,7 @@ def _join(first: str, second: str) -> str:
     return f"{first} {second}"
 
 
-def _in_reading_order(chunks: list[dict]) -> list[dict]:
+def in_reading_order(chunks: list[dict]) -> list[dict]:
     """
     One passage per page, with its chunks in the order they have in the document.
 
@@ -73,7 +73,7 @@ def build_messages(
     # workspace, "Page 4" alone is ambiguous and so would the citations be.
     context_text = "\n\n".join(
         f"[{c.get('filename', 'Document')}, Page {c['page_number']}]\n{c['text']}"
-        for c in _in_reading_order(context_chunks)
+        for c in in_reading_order(context_chunks)
     )
 
     system_content = (

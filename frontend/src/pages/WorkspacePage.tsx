@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
-import { FileText, MessageSquare } from 'lucide-react'
+import { CalendarDays, FileText, MessageSquare } from 'lucide-react'
 import { useParams, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import type { Workspace } from '../api/types'
 import { ChatPanel } from '../components/ChatPanel'
 import { DocumentsPanel } from '../components/DocumentsPanel'
+import { TimelinePanel } from '../components/TimelinePanel'
 import { focusRing } from '../components/styles'
 import { ErrorMessage } from '../components/ui'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
 
-type Tab = 'chat' | 'documents'
+type Tab = 'chat' | 'documents' | 'timeline'
 
-// One workspace: a Chat tab and a Documents tab.
+// One workspace: Chat, Documents and Timeline tabs.
 export function WorkspacePage() {
   const { workspaceId } = useParams()
   // The sidebar goes straight from one case to another. The key makes React
@@ -29,13 +30,14 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
 
   // The tab is part of the URL (?tab=documents) so refresh and Back keep it.
   const [searchParams, setSearchParams] = useSearchParams()
-  const tab: Tab = searchParams.get('tab') === 'documents' ? 'documents' : 'chat'
+  const param = searchParams.get('tab')
+  const tab: Tab = param === 'documents' || param === 'timeline' ? param : 'chat'
   // Only "tab" changes: ?chat=12 stays, so coming back reopens the same chat.
   const showTab = useCallback(
     (t: Tab) =>
       setSearchParams((params) => {
-        if (t === 'documents') params.set('tab', t)
-        else params.delete('tab')
+        if (t === 'chat') params.delete('tab')
+        else params.set('tab', t)
         return params
       }),
     [setSearchParams],
@@ -88,10 +90,14 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
               Documents
               <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">{documentCount}</span>
             </button>
+            <button role="tab" aria-selected={tab === 'timeline'} onClick={() => showTab('timeline')} className={tabClass('timeline')}>
+              <CalendarDays className="h-4 w-4" aria-hidden />
+              Timeline
+            </button>
           </nav>
 
-          {/* Both tabs stay in the page and the closed one is only hidden.
-              Removing it would throw away a half-typed question, the answer
+          {/* All tabs stay in the page and the closed ones are only hidden.
+              Removing them would throw away a half-typed question, the answer
               being written, or the progress and errors of an upload. */}
           <div role="tabpanel" aria-label="Chat" className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
             <ChatPanel
@@ -104,6 +110,14 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
           </div>
           <div role="tabpanel" aria-label="Documents" className={tab === 'documents' ? '' : 'hidden'}>
             <DocumentsPanel workspaceId={workspace.id} onChange={onDocumentsChange} onFilesDropped={showDocuments} />
+          </div>
+          <div role="tabpanel" aria-label="Timeline" className={tab === 'timeline' ? '' : 'hidden'}>
+            <TimelinePanel
+              workspaceId={workspace.id}
+              visible={tab === 'timeline'}
+              documentsKey={`${documentCount}-${readingCount}`}
+              onGoToDocuments={showDocuments}
+            />
           </div>
         </>
       )}

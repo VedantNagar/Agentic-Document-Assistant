@@ -52,3 +52,10 @@ class Document(Base):
         "Workspace",
         back_populates="documents"
     )
+
+    timeline = relationship(
+        "Timeline",
+        back_populates="document",
+        uselist=False,
+        cascade="all, delete-orphan"
+    )

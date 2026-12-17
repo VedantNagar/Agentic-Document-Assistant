@@ -28,6 +28,14 @@ class LLMUnavailableError(Exception):
     """Raised when every model in the fallback chain failed."""
 
 
+class AnswerTooLong(ValueError):
+    """The model reached its limit on the length of an answer and was cut off."""
+
+
+# Added to a chat answer that was cut off, so that it can't pass for complete.
+TOO_LONG_NOTE = "\n\n*(The answer was cut off at the model's length limit. Ask about a smaller part to see the rest.)*"
+
+
 @dataclass(frozen=True)
 class Target:
     provider: str
@@ -91,7 +99,11 @@ def _cooldown_seconds(response: httpx.Response) -> float:
         return settings.LLM_COOLDOWN_SECONDS
 
 
-def _stream(target: Target, messages: list[dict]) -> Iterator[str]:
+def _is_too_large(response: httpx.Response) -> bool:
+    return "too large" in response.text.lower()
+
+
+def _stream(target: Target, messages: list[dict], **options) -> Iterator[str]:
     """
     Yield one model's answer piece by piece, as the model writes it.
 
@@ -101,7 +113,7 @@ def _stream(target: Target, messages: list[dict]) -> Iterator[str]:
     a separate "reasoning" field, which we ignore.
     """
     headers = {"Authorization": f"Bearer {target.api_key}"} if target.api_key else {}
-    payload = {"model": target.model, "messages": messages, "stream": True}
+    payload = {"model": target.model, "messages": messages, "stream": True, **options}
 
     with httpx.stream(
         "POST",
@@ -110,18 +122,23 @@ def _stream(target: Target, messages: list[dict]) -> Iterator[str]:
         headers=headers,
         timeout=target.timeout,
     ) as response:
-        if response.status_code == 429:
-            _cooldown_until[target.name] = time.monotonic() + _cooldown_seconds(response)
         if response.is_error:
-            response.read()  # a streamed body is not loaded by itself, and the log wants it
+            response.read()  # a streamed body is not loaded by itself
+        # A request that is too large for the limit fails however long we wait,
+        # and says nothing about the next, smaller one.
+        if response.status_code == 429 and not _is_too_large(response):
+            _cooldown_until[target.name] = time.monotonic() + _cooldown_seconds(response)
         response.raise_for_status()
 
-        started = False
+        started = cut_off = False
         for line in response.iter_lines():
             if not line.startswith("data:"):
                 continue
             data = line[len("data:"):].strip()
             if data == "[DONE]":
+                if cut_off:
+                    # The hidden thinking counts too, so there may be no text at all.
+                    raise AnswerTooLong("answer reached the length limit")
                 if not started:
                     # Reasoning models occasionally return only their hidden reasoning.
                     raise ValueError("empty answer")
@@ -132,6 +149,8 @@ def _stream(target: Target, messages: list[dict]) -> Iterator[str]:
                 # The status was already sent as 200, so a late failure arrives as an event.
                 raise ValueError(f"error while answering: {str(event['error'])[:200]}")
             choices = event.get("choices")
+            if choices and choices[0].get("finish_reason") == "length":
+                cut_off = True
             text = choices[0].get("delta", {}).get("content") if choices else None
             if not text:
                 continue
@@ -178,6 +197,12 @@ def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
                     first_word_at = time.monotonic()
                 length += len(piece)
                 yield piece
+        except AnswerTooLong as exc:
+            logger.warning(f"{target.name}: {exc} after {length} chars")
+            if length:
+                # Another model would have to start over and may stop there too.
+                yield TOO_LONG_NOTE
+                return
         except httpx.HTTPStatusError as exc:
             # Log only the status and a short body: the body never contains our key.
             logger.warning(f"{target.name} failed: HTTP {exc.response.status_code} {exc.response.text[:200]}")
@@ -193,4 +218,66 @@ def stream_chat(messages: list[dict]) -> Generator[str | None, None, None]:
         if length:
             yield None
 
+    raise LLMUnavailableError("All configured language models failed or are rate-limited.")
+
+
+def _background_options(target: Target) -> dict:
+    options: dict = {"max_tokens": MAX_ANSWER_TOKENS}
+    if "gpt-oss" in target.model:
+        # Copying facts out of a text needs little thought. By default the smaller
+        # model thinks until nothing is left for the answer.
+        options["reasoning_effort"] = "low"
+    return options
+
+
+def _without_fallback_to_ollama() -> list[Target]:
+    """Ollama only if it is the only choice: a long text would take it hours on a CPU."""
+    targets = _targets()
+    return [t for t in targets if t.provider != "ollama"] or targets
+
+
+def uses_cloud() -> bool:
+    """Whether long background work sends its text to an outside service."""
+    return any(t.provider != "ollama" for t in _without_fallback_to_ollama())
+
+
+# Per-minute limits are over within a minute; a longer wait means the daily one.
+MAX_WAIT_SECONDS = 90
+
+# Without this Groq stops at 2,048 tokens, and the model's hidden thinking alone
+# can use that up. Together with the question it must stay below 8,000, the free
+# limit per minute.
+MAX_ANSWER_TOKENS = 4000
+
+
+def complete_patiently(messages: list[dict]) -> str:
+    """
+    One complete answer, for background work where nobody is watching.
+
+    Unlike stream_chat it waits for a model whose limit per minute is used up
+    instead of moving on to a weaker one: here quality matters more than speed.
+    Raises AnswerTooLong when the answer doesn't fit, so the caller can ask for
+    less at once, and LLMUnavailableError when no model gave an answer.
+    """
+    for target in _without_fallback_to_ollama():
+        for _ in range(5):
+            wait = _cooldown_until.get(target.name, 0) - time.monotonic()
+            if wait > MAX_WAIT_SECONDS:
+                break
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                return "".join(_stream(target, messages, **_background_options(target)))
+            except AnswerTooLong:
+                raise
+            except httpx.HTTPStatusError as exc:
+                body = exc.response.text
+                logger.warning(f"{target.name} failed: HTTP {exc.response.status_code} {body[:300]}")
+                # Only the limit per minute is worth waiting for. A used-up daily
+                # limit frees a little every minute, never enough for a long text.
+                if exc.response.status_code != 429 or _is_too_large(exc.response) or "per day" in body:
+                    break
+            except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                logger.warning(f"{target.name} failed: {type(exc).__name__}: {exc}")
+                break
     raise LLMUnavailableError("All configured language models failed or are rate-limited.")

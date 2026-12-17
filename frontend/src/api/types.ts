@@ -59,6 +59,33 @@ export interface Message {
   created_at: string
 }
 
+// How far a document has been read for the timeline (app/core/timeline).
+export interface TimelineDocument {
+  document_id: number
+  filename: string
+  // "none": not asked for yet; "unavailable": the document itself isn't ready
+  status: 'none' | 'unavailable' | 'queued' | 'reading' | 'paused' | 'ready'
+  done_parts: number
+  total_parts: number | null
+  note: string | null
+}
+
+export interface Fact {
+  id: number
+  document_id: number
+  filename: string
+  page_number: number
+  date: string | null // "2021-03-19", "2021-03" or "2021"
+  text: string
+  quote: string
+}
+
+export interface Timeline {
+  uses_cloud: boolean
+  documents: TimelineDocument[]
+  facts: Fact[] // oldest first; those without a date at the end
+}
+
 // What the backend sends while it writes an answer (send_message in chat.py).
 export type AnswerEvent =
   | { type: 'text'; text: string } // the next piece of the answer
