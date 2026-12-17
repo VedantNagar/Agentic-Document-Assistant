@@ -63,6 +63,9 @@ def process_document(document_id: int) -> None:
         vectors = embedder.encode([c.text for c in chunks])
 
         store = get_vector_store()
+        # When a document is processed again it may give fewer chunks than
+        # before; upsert alone would leave the extra old ones searchable.
+        store.delete_document(document_id, document.workspace_id)
         store.upsert(
             chunks=chunks,
             embeddings=vectors,

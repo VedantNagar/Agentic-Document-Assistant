@@ -176,6 +176,28 @@ def _with_source_details(workspace_id: int, messages: list[Message], db: Session
     return responses
 
 
+def _sources(chunks: list[dict]) -> list[dict]:
+    """
+    One source per page, holding every passage used from that page. Keeping only
+    the first would sometimes hide the very passage the answer is based on.
+    """
+    pages: dict[tuple[int, int], dict] = {}
+    for c in chunks:
+        key = (c["document_id"], c["page_number"])
+        excerpt = c["text"][:EXCERPT_CHARS]
+        if key in pages:
+            pages[key]["excerpt"] += "\n\n…" + excerpt
+        else:
+            pages[key] = {
+                "document_id": c["document_id"],
+                "page_number": c["page_number"],
+                "chunk_index": c["chunk_index"],
+                "filename": c["filename"],
+                "excerpt": excerpt,
+            }
+    return list(pages.values())
+
+
 def _delete_question(question_id: int, db: Session) -> None:
     """Drop an unanswered question so the chat history stays consistent."""
     db.query(Message).filter(Message.id == question_id).delete()
@@ -356,20 +378,7 @@ def send_message(
             # "no model available" can still be a proper 503.
             pieces = chain([next(pieces)], pieces)
 
-            # Format sources for the response (deduplicated by page).
-            seen = set()
-            sources = []
-            for c in chunks:
-                key = (c["document_id"], c["page_number"])
-                if key not in seen:
-                    seen.add(key)
-                    sources.append({
-                        "document_id": c["document_id"],
-                        "page_number": c["page_number"],
-                        "chunk_index": c["chunk_index"],
-                        "filename": c["filename"],
-                        "excerpt": c["text"][:EXCERPT_CHARS],
-                    })
+            sources = _sources(chunks)
     except Exception as exc:
         # No answer is coming, so don't leave the question behind.
         unregister(chat_id, generation)

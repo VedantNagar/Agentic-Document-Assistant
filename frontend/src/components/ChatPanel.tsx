@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
 import { api, apiEvents, ApiError } from '../api/client'
 import type { AnswerEvent, Chat, Message, Source } from '../api/types'
+import { isCited } from '../lib/citations'
 import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
@@ -40,6 +41,8 @@ interface Writing {
 const REDRAW_MS = 50
 
 const DRAFT_ID = 'answer-draft'
+
+const MAX_UNCITED = 5
 
 // How often to look for an answer whose stream we lost, and for how long
 // (the slowest model, on our own server, may take 5 minutes).
@@ -821,7 +824,7 @@ function Answer({ message, workspaceId }: { message: Message; workspaceId: numbe
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
         <AnswerText text={message.content} />
-        {message.sources && message.sources.length > 0 && <Sources sources={message.sources} workspaceId={workspaceId} />}
+        {message.sources && message.sources.length > 0 && <Sources sources={message.sources} answer={message.content} workspaceId={workspaceId} />}
         <div className="mt-2">
           <button
             onClick={copy}
@@ -838,7 +841,16 @@ function Answer({ message, workspaceId }: { message: Message; workspaceId: numbe
 
 // Each source is a chip; clicking one shows the passage the answer used, so
 // the user can check the answer against the document instead of trusting it.
-function Sources({ sources, workspaceId }: { sources: Source[]; workspaceId: number }) {
+//
+// About ten pages are searched per answer but only a few end up in it, so the
+// cited ones are shown and the rest wait behind a button.
+function Sources({ sources: all, answer, workspaceId }: { sources: Source[]; answer: string; workspaceId: number }) {
+  const cited = all.filter((s) => isCited(answer, s))
+  const others = all.filter((s) => !cited.includes(s))
+  // Nothing recognised as cited: show the best matches, as the list is sorted.
+  const main = cited.length > 0 ? cited : others.splice(0, MAX_UNCITED)
+  const [showAll, setShowAll] = useState(false)
+  const sources = showAll ? [...main, ...others] : main
   const [open, setOpen] = useState<number | null>(null)
   const [openError, setOpenError] = useState<string | null>(null)
 
@@ -872,6 +884,18 @@ function Sources({ sources, workspaceId }: { sources: Source[]; workspaceId: num
             {s.filename ?? `Document ${s.document_id}`} · p. {s.page_number}
           </button>
         ))}
+        {others.length > 0 && (
+          <button
+            onClick={() => {
+              setShowAll(!showAll)
+              setOpen(null)
+            }}
+            aria-expanded={showAll}
+            className={`rounded-lg px-2 py-1 text-xs text-subtle hover:bg-surface-2 hover:text-fg ${focusRing}`}
+          >
+            {showAll ? 'Show fewer' : `${others.length} more ${others.length === 1 ? 'page' : 'pages'} searched`}
+          </button>
+        )}
       </div>
       {open !== null && (
         <div className="mt-2 rounded-lg border-l-4 border-primary bg-surface-2 px-4 py-3">

@@ -41,13 +41,15 @@ class Settings(BaseSettings):
     # we consider it "real" text. Below this we fall back to OCR.
     OCR_FALLBACK_THRESHOLD: int = 50
 
-    # Maximum characters per chunk. Chosen to stay well within
-    # bge-small-en-v1.5's 512-token limit (~2000 chars ≈ 400 tokens).
-    CHUNK_SIZE: int = 1000
+    # Maximum characters per chunk. One vector has to describe the whole chunk,
+    # so in a long one a single fact gets lost among its neighbours. In our
+    # comparison 400 found clearly more than 1000.
+    # After changing this, run app/reindex.py: existing documents keep their old chunks.
+    CHUNK_SIZE: int = 400
 
     # How many characters of the previous chunk to repeat at the start
     # of the next one. Prevents context loss at chunk boundaries.
-    CHUNK_OVERLAP: int = 200
+    CHUNK_OVERLAP: int = 80
 
     # HuggingFace model id for the embedding model.
     # bge-small is 384-dim, ~130MB, runs well on CPU.
@@ -82,8 +84,9 @@ class Settings(BaseSettings):
     # CPU-only machines (and Docker on Windows) can generate as slowly as ~2 tokens/s.
     OLLAMA_TIMEOUT: int = 300
 
-    # How many chunks to pull from ChromaDB per query.
-    RAG_TOP_K: int = 5
+    # How many chunks to send to the LLM per question. 12 x 400 characters is
+    # about as much text as 5 x 1000, so it costs no more of the free limits.
+    RAG_TOP_K: int = 12
 
     # How many past messages to include in the LLM conversation history.
     # Keeps the prompt from growing unbounded in long chats.
