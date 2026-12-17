@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCloud, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { api, apiUpload } from '../api/client'
 import type { DocumentInfo, DocumentStatus } from '../api/types'
-import { formatDateTime, formatSize, plural } from '../lib/format'
+import { formatDate, formatDateTime, formatSize, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
 import { focusRing } from './styles'
 import { Button, Card, ErrorMessage } from './ui'
@@ -321,14 +321,23 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
           <FileText className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-fg">
+          <p className="wrap-anywhere text-sm font-medium text-fg">
             {/* Opens the original PDF in a new tab, to read it in full. */}
             <button onClick={open} title="Open the PDF" aria-label={`Open ${doc.filename}`} className={`inline rounded text-left hover:text-primary-text hover:underline ${focusRing}`}>
-              {doc.filename}
+              {/* File names have no spaces; <wbr> lets a long one wrap after "_" or "-". */}
+              {doc.filename.split(/(?<=[_-])/).map((part, i) => (
+                <Fragment key={i}>
+                  {i > 0 && <wbr />}
+                  {part}
+                </Fragment>
+              ))}
             </button>
           </p>
           <p className="text-xs text-subtle">
-            {formatSize(doc.file_size)} · {formatDateTime(doc.created_at)}
+            {formatSize(doc.file_size)} ·{' '}
+            {/* Phones are too narrow for the time of day. */}
+            <span className="sm:hidden">{formatDate(doc.created_at)}</span>
+            <span className="hidden sm:inline">{formatDateTime(doc.created_at)}</span>
           </p>
         </div>
         <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ${status.className}`}>

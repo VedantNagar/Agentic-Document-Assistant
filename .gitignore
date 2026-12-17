@@ -23,6 +23,9 @@ build/
 backend/storage/
 backend/chroma/
 
+# Backups hold all documents, chats and password hashes
+backups/
+
 # Logs
 *.log
 

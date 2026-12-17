@@ -12,7 +12,8 @@ import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 type Tab = 'chat' | 'documents' | 'timeline'
 
-// One workspace: Chat, Documents and Timeline tabs.
+// One workspace: Chat, Timeline and Documents tabs. The two that are read come
+// first; Documents is mostly visited once, to upload.
 export function WorkspacePage() {
   const { workspaceId } = useParams()
   // The sidebar goes straight from one case to another. The key makes React
@@ -85,14 +86,14 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
               <MessageSquare className="h-4 w-4" aria-hidden />
               Chat
             </button>
+            <button role="tab" aria-selected={tab === 'timeline'} onClick={() => showTab('timeline')} className={tabClass('timeline')}>
+              <CalendarDays className="h-4 w-4" aria-hidden />
+              Timeline
+            </button>
             <button role="tab" aria-selected={tab === 'documents'} onClick={showDocuments} className={tabClass('documents')}>
               <FileText className="h-4 w-4" aria-hidden />
               Documents
               <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">{documentCount}</span>
-            </button>
-            <button role="tab" aria-selected={tab === 'timeline'} onClick={() => showTab('timeline')} className={tabClass('timeline')}>
-              <CalendarDays className="h-4 w-4" aria-hidden />
-              Timeline
             </button>
           </nav>
 
@@ -108,9 +109,6 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
               onGoToDocuments={showDocuments}
             />
           </div>
-          <div role="tabpanel" aria-label="Documents" className={tab === 'documents' ? '' : 'hidden'}>
-            <DocumentsPanel workspaceId={workspace.id} onChange={onDocumentsChange} onFilesDropped={showDocuments} />
-          </div>
           <div role="tabpanel" aria-label="Timeline" className={tab === 'timeline' ? '' : 'hidden'}>
             <TimelinePanel
               workspaceId={workspace.id}
@@ -118,6 +116,9 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
               documentsKey={`${documentCount}-${readingCount}`}
               onGoToDocuments={showDocuments}
             />
+          </div>
+          <div role="tabpanel" aria-label="Documents" className={tab === 'documents' ? '' : 'hidden'}>
+            <DocumentsPanel workspaceId={workspace.id} onChange={onDocumentsChange} onFilesDropped={showDocuments} />
           </div>
         </>
       )}

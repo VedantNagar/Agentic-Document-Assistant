@@ -92,6 +92,25 @@ services:
       backend:
         condition: service_healthy    # don't serve a page whose API isn't up yet
 
+  # ── Backup and restore ───────────────────────────────────────────────────────
+  # Not part of the running app: "profiles" keeps "up" from starting it. The
+  # scripts in scripts/ start it when needed.
+  backup:
+    image: postgres:15                # has pg_dump in the version of the database
+    profiles: ["tools"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: password
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    volumes:
+      - backend_storage:/data/storage
+      - backend_chroma:/data/chroma
+      - ./scripts:/scripts:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    entrypoint: ["sh", "/scripts/backup-tool.sh"]
+
 # ── Named volumes ─────────────────────────────────────────────────────────────
 # Docker manages these on the host. You don't need to know where they live —
 # Docker handles it. Use "docker volume ls" to see them.

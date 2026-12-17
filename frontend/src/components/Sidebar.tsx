@@ -71,7 +71,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <Avatar user={user} />
             <span className="min-w-0">
               <span className="block truncate font-medium text-fg">{user?.name}</span>
-              <span className="block truncate text-xs font-normal text-subtle">{user?.email}</span>
+              <span className="block truncate text-xs font-normal text-muted">{user?.email}</span>
             </span>
           </NavLink>
           <button

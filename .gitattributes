@@ -1,0 +1,4 @@
+# Git on Windows changes line endings. These files run inside Linux containers
+# or in cmd.exe, and each of them only works with its own kind.
+*.sh text eol=lf
+*.cmd text eol=crlf

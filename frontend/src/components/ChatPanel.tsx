@@ -711,7 +711,7 @@ function ChatListItem({
   }
 
   return (
-    <li className={`group flex items-center rounded-lg ${active ? 'bg-primary-soft' : 'hover:bg-surface-2'}`}>
+    <li className={`group relative flex items-center rounded-lg ${active ? 'bg-primary-soft' : 'hover:bg-surface-2'}`}>
       <button
         onClick={() => onOpen(chat.id)}
         aria-current={active ? 'true' : undefined}
@@ -720,26 +720,35 @@ function ChatListItem({
       >
         <MessageSquare className={`mt-0.5 h-4 w-4 shrink-0 ${active ? 'text-primary-text' : 'text-subtle'}`} aria-hidden />
         <span className="min-w-0">
-          <span className={`block truncate text-sm ${active ? 'font-medium text-primary-text' : 'text-fg'}`}>{chat.title}</span>
-          <span className="block text-xs text-subtle">{formatDate(chat.created_at)}</span>
+          <span className={`line-clamp-2 wrap-break-word text-sm ${active ? 'font-medium text-primary-text' : 'text-fg'}`}>{chat.title}</span>
+          <span className={`block text-xs ${active ? 'text-muted' : 'text-subtle'}`}>{formatDate(chat.created_at)}</span>
         </span>
       </button>
-      <button
-        onClick={() => setMode('rename')}
-        aria-label={`Rename chat ${chat.title}`}
-        title="Rename chat"
-        className={`rounded p-1.5 text-subtle [@media(hover:hover)]:opacity-0 hover:text-fg group-hover:opacity-100 focus:opacity-100 ${focusRing}`}
+      {/* With a mouse, the buttons lie over the end of the title and appear only
+          on hover, so the title gets the whole width. Touch screens have no
+          hover: there they are always visible and have a place of their own. */}
+      <span
+        className={`flex shrink-0 rounded-lg [@media(hover:hover)]:absolute [@media(hover:hover)]:right-0.5 [@media(hover:hover)]:top-1 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100 ${
+          active ? 'bg-primary-soft' : 'bg-surface-2 [@media(hover:none)]:bg-transparent'
+        }`}
       >
-        <Pencil className="h-3.5 w-3.5" aria-hidden />
-      </button>
-      <button
-        onClick={() => setMode('delete')}
-        aria-label={`Delete chat ${chat.title}`}
-        title="Delete chat"
-        className={`mr-1 rounded p-1.5 text-subtle [@media(hover:hover)]:opacity-0 hover:text-danger-text group-hover:opacity-100 focus:opacity-100 ${focusRing}`}
-      >
-        <Trash2 className="h-3.5 w-3.5" aria-hidden />
-      </button>
+        <button
+          onClick={() => setMode('rename')}
+          aria-label={`Rename chat ${chat.title}`}
+          title="Rename chat"
+          className={`rounded p-1.5 text-subtle hover:text-fg ${focusRing}`}
+        >
+          <Pencil className="h-3.5 w-3.5" aria-hidden />
+        </button>
+        <button
+          onClick={() => setMode('delete')}
+          aria-label={`Delete chat ${chat.title}`}
+          title="Delete chat"
+          className={`rounded p-1.5 text-subtle hover:text-danger-text ${focusRing}`}
+        >
+          <Trash2 className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      </span>
     </li>
   )
 }
@@ -872,7 +881,7 @@ function UnclearNotice({ answer, sources, workspaceId }: { answer: string; sourc
         <p>
           <strong className="font-medium">Check who is meant.</strong> The document says: “{sentence}” If this answer names someone, that is the AI’s reading.
         </p>
-        <button onClick={open} className={`mt-1 inline-flex items-center gap-1 rounded font-medium underline ${focusRing}`}>
+        <button onClick={open} className={`mt-1 inline-flex items-center gap-1 rounded py-0.5 font-medium underline pointer-coarse:py-2 ${focusRing}`}>
           <ExternalLink className="h-3.5 w-3.5" aria-hidden />
           Open page {source.page_number}
         </button>
@@ -919,12 +928,15 @@ function Sources({ sources: all, answer, workspaceId }: { sources: Source[]; ans
               setOpenError(null)
             }}
             aria-expanded={open === i}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${focusRing} ${
+            title={s.filename ?? undefined}
+            className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors pointer-coarse:py-2 ${focusRing} ${
               open === i ? 'border-primary bg-primary-soft text-primary-text' : 'border-line bg-surface text-muted hover:border-primary/50 hover:text-fg'
             }`}
           >
-            <FileText className="h-3.5 w-3.5" aria-hidden />
-            {s.filename ?? `Document ${s.document_id}`} · p. {s.page_number}
+            <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            {/* A long name is shortened, the page number never: it is what you look up. */}
+            <span className="truncate">{s.filename ?? `Document ${s.document_id}`}</span>
+            <span className="shrink-0">· p. {s.page_number}</span>
           </button>
         ))}
         {others.length > 0 && (
@@ -948,7 +960,7 @@ function Sources({ sources: all, answer, workspaceId }: { sources: Source[]; ans
           </blockquote>
           <button
             onClick={() => openPdf(sources[open])}
-            className={`mt-2 inline-flex items-center gap-1.5 rounded-md text-xs font-medium text-primary-text hover:underline ${focusRing}`}
+            className={`mt-1 inline-flex items-center gap-1.5 rounded-md py-1 text-xs font-medium text-primary-text hover:underline pointer-coarse:py-2.5 ${focusRing}`}
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
             Open page {sources[open].page_number} in the PDF

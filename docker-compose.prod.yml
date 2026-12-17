@@ -43,6 +43,10 @@ services:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/agenticai
       REGISTRATION_CODE: ${REGISTRATION_CODE:-}
 
+  backup:
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
   frontend:
     restart: unless-stopped
     logging: *logging

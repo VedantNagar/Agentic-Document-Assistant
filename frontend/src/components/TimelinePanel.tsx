@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { CalendarDays, CheckCircle2, FileText, Loader2, Pencil, Quote, Trash2 } from 'lucide-react'
+import { CalendarDays, CheckCircle2, ChevronDown, FileText, Loader2, Pencil, Quote, Search, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
 import type { Fact, Timeline, TimelineDocument } from '../api/types'
 import { formatPartialDate, plural } from '../lib/format'
@@ -8,6 +8,23 @@ import { focusRing, inputClass } from './styles'
 import { Button, Card, ErrorMessage, Input } from './ui'
 
 const POLL_MS = 3000
+
+// With only a few facts, searching and jumping would be more than is needed.
+const TOOLS_FROM = 10
+
+// Where a year (or a fact that gets the focus) stops when it is scrolled to:
+// below the search bar, which would otherwise cover it.
+const JUMP_TARGET = 'scroll-mt-44 lg:scroll-mt-28'
+
+// Every word must occur somewhere: in the fact, its quote, the file name or
+// the date, written either way ("Mar 2021" or "March 2021").
+function matches(fact: Fact, words: string[]): boolean {
+  if (words.length === 0) return true
+  const month = fact.date?.split('-')[1]
+  const date = fact.date ? `${formatPartialDate(fact.date)} ${month ? MONTHS[Number(month) - 1] : ''}` : ''
+  const all = `${fact.text} ${fact.quote} ${fact.filename} ${date}`.toLowerCase()
+  return words.every((w) => all.includes(w))
+}
 
 const isRunning = (d: TimelineDocument) => d.status === 'queued' || d.status === 'reading'
 
@@ -27,6 +44,9 @@ export function TimelinePanel({
   const [timeline, setTimeline] = useState<Timeline | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [only, setOnly] = useState<number | null>(null) // show one document; null = all
+  const [query, setQuery] = useState('')
+  const [managing, setManaging] = useState<boolean | null>(null) // null = the user has not opened or closed the list
+  const listId = useId()
 
   // Only the answer to the newest request counts. An older one arriving late
   // would bring back facts that were just removed.
@@ -52,6 +72,10 @@ export function TimelinePanel({
   // The fact to go to once its form is closed: a corrected date can move it to
   // another year, where the user would have to look for it.
   const [focusId, setFocusId] = useState<number | null>(null)
+  const search = (text: string) => {
+    setFocusId(null) // or a fact that appears again would take the focus away from the search box
+    setQuery(text)
+  }
   const list = { workspaceId, focusId, onFocus: setFocusId, onChanged: load }
 
   // Reading takes minutes, so look for new facts while the tab is open.
@@ -64,6 +88,7 @@ export function TimelinePanel({
 
   const change = async (documentId: number, method: 'POST' | 'DELETE') => {
     setError(null)
+    setManaging(true) // someone working in the list: don't fold it when facts arrive
     try {
       await api<void>(`/workspaces/${workspaceId}/documents/${documentId}/timeline`, { method })
     } catch (err) {
@@ -95,68 +120,128 @@ export function TimelinePanel({
   const withFacts = timeline.documents.filter((d) => timeline.facts.some((f) => f.document_id === d.document_id))
   // The chosen document may have been deleted since.
   const filter = withFacts.some((d) => d.document_id === only) ? only : null
-  const facts = timeline.facts.filter((f) => filter === null || f.document_id === filter)
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const facts = timeline.facts.filter((f) => (filter === null || f.document_id === filter) && matches(f, words))
   const dated = facts.filter((f) => f.date)
   const undated = facts.filter((f) => !f.date)
   const years = [...new Set(dated.map((f) => f.date!.slice(0, 4)))]
 
+  const count = (test: (d: TimelineDocument) => boolean) => timeline.documents.filter(test).length
+  const reading = count(isRunning)
+  const paused = count((d) => d.status === 'paused')
+  // People come back for the facts, so the list of documents is folded away
+  // once there are any, unless the user has opened or closed it.
+  const listOpen = managing ?? timeline.facts.length === 0
+
   return (
     <section className="mt-6 space-y-6 pb-8">
       <Card>
-        <div className="border-b border-line px-4 py-3">
-          <h2 className="text-sm font-medium text-fg">Documents to include</h2>
-          <p className="mt-1 text-sm text-muted">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
+          <h2 className="text-sm font-medium text-fg">
+            {count((d) => d.status === 'ready')} of {plural(timeline.documents.length, 'document')} read
+          </h2>
+          {reading > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              Reading {reading} more…
+            </span>
+          )}
+          {paused > 0 && <span className="text-xs font-medium text-warning-text">{paused} paused</span>}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-my-1 ml-auto"
+            aria-expanded={listOpen}
+            aria-controls={listId}
+            onClick={() => setManaging(!listOpen)}
+          >
+            {listOpen ? 'Hide documents' : 'Manage documents'}
+            <ChevronDown className={`h-4 w-4 transition-transform ${listOpen ? 'rotate-180' : ''}`} aria-hidden />
+          </Button>
+        </div>
+        <div id={listId} className={listOpen ? '' : 'hidden'}>
+          <p className="border-t border-line px-4 py-3 text-sm text-muted">
             {timeline.uses_cloud
               ? 'Reading a document sends its whole text to the AI service, not just a few passages as in the chat. Leave out anything too confidential for that.'
               : 'Documents are read by the AI model on this server. Their text stays here, but it can take a long time.'}
           </p>
+          <ul className="divide-y divide-line border-t border-line">
+            {timeline.documents.map((d) => (
+              <DocumentRow
+                key={d.document_id}
+                doc={d}
+                count={timeline.facts.filter((f) => f.document_id === d.document_id).length}
+                corrected={timeline.facts.filter((f) => f.document_id === d.document_id && f.original).length}
+                onStart={() => change(d.document_id, 'POST')}
+                onRemove={() => change(d.document_id, 'DELETE')}
+              />
+            ))}
+          </ul>
         </div>
-        {/* Scrolls by itself, so many documents don't push the timeline away. */}
-        <ul className="max-h-72 divide-y divide-line overflow-y-auto">
-          {timeline.documents.map((d) => (
-            <DocumentRow
-              key={d.document_id}
-              doc={d}
-              count={timeline.facts.filter((f) => f.document_id === d.document_id).length}
-              corrected={timeline.facts.filter((f) => f.document_id === d.document_id && f.original).length}
-              onStart={() => change(d.document_id, 'POST')}
-              onRemove={() => change(d.document_id, 'DELETE')}
-            />
-          ))}
-        </ul>
       </Card>
 
       {error && <ErrorMessage>{error}</ErrorMessage>}
 
       {timeline.facts.length > 0 && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-muted">Written by AI and not always complete. Check the page before relying on an entry, and correct it if it is wrong: the chat uses your corrections.</p>
-            {withFacts.length > 1 && (
-              <select
-                aria-label="Show facts from"
-                value={filter ?? ''}
-                onChange={(e) => setOnly(e.target.value ? Number(e.target.value) : null)}
-                className={`max-w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-sm text-fg pointer-coarse:text-base ${focusRing}`}
-              >
-                <option value="">All documents</option>
-                {withFacts.map((d) => (
-                  <option key={d.document_id} value={d.document_id}>
-                    {d.filename}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          <p className="text-sm text-muted">Written by AI and not always complete. Check the page before relying on an entry, and correct it if it is wrong: the chat uses your corrections.</p>
 
+          {/* Stays in view while the facts scroll, below the top bar on phones. */}
+          {(timeline.facts.length >= TOOLS_FROM || withFacts.length > 1) && (
+            <div className="sticky top-14 z-10 -mx-4 space-y-2 border-b border-line bg-canvas px-4 py-3 sm:-mx-6 sm:px-6 lg:top-0 lg:mx-0 lg:px-0">
+              <div className="flex gap-2">
+                <div className="relative min-w-0 flex-1 sm:max-w-sm">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden />
+                  <Input type="search" aria-label="Search the timeline" placeholder="Search" value={query} onChange={(e) => search(e.target.value)} className="pl-9" />
+                </div>
+                {withFacts.length > 1 && (
+                  <select
+                    aria-label="Show facts from"
+                    value={filter ?? ''}
+                    onChange={(e) => setOnly(e.target.value ? Number(e.target.value) : null)}
+                    className={`w-36 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-fg pointer-coarse:text-base sm:w-auto sm:max-w-xs ${focusRing}`}
+                  >
+                    <option value="">All documents</option>
+                    {withFacts.map((d) => (
+                      <option key={d.document_id} value={d.document_id}>
+                        {d.filename}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <p role="status" className="hidden self-center text-sm text-subtle sm:block">
+                  {facts.length < timeline.facts.length && `${facts.length} of ${timeline.facts.length} entries`}
+                </p>
+              </div>
+              {years.length + (undated.length ? 1 : 0) > 1 && (
+                <nav aria-label="Jump to a year" className="-m-1 flex gap-1.5 overflow-x-auto p-1">
+                  {years.map((year) => (
+                    <JumpButton key={year} to={`year-${year}`}>
+                      {year}
+                    </JumpButton>
+                  ))}
+                  {undated.length > 0 && <JumpButton to="year-none">No date</JumpButton>}
+                </nav>
+              )}
+            </div>
+          )}
+
+          {facts.length === 0 && (
+            <p className="text-sm text-muted">
+              No entry matches “{query.trim()}”.{' '}
+              <button onClick={() => search('')} className={`rounded font-medium text-primary-text hover:underline ${focusRing}`}>
+                Clear search
+              </button>
+            </p>
+          )}
           {years.map((year) => (
-            <div key={year}>
+            <div key={year} id={`year-${year}`} className={JUMP_TARGET}>
               <h2 className="font-serif text-lg font-semibold text-fg">{year}</h2>
               <FactList facts={dated.filter((f) => f.date!.startsWith(year))} {...list} />
             </div>
           ))}
           {undated.length > 0 && (
-            <div>
+            <div id="year-none" className={JUMP_TARGET}>
               <h2 className="font-serif text-lg font-semibold text-fg">Other facts, without a date</h2>
               <FactList facts={undated} {...list} />
             </div>
@@ -164,6 +249,17 @@ export function TimelinePanel({
         </>
       )}
     </section>
+  )
+}
+
+function JumpButton({ to, children }: { to: string; children: string }) {
+  return (
+    <button
+      onClick={() => document.getElementById(to)?.scrollIntoView({ block: 'start' })}
+      className={`shrink-0 rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-muted hover:border-primary/50 hover:text-fg pointer-coarse:py-2 ${focusRing}`}
+    >
+      {children}
+    </button>
   )
 }
 
@@ -258,7 +354,7 @@ interface FactListProps {
 
 function FactList({ facts, ...props }: { facts: Fact[] } & FactListProps) {
   return (
-    <ol className="mt-3 space-y-4 border-l-2 border-line pl-5">
+    <ol className="mt-3 space-y-3 border-l-2 border-line pl-5">
       {facts.map((f) => (
         <FactItem key={f.id} fact={f} {...props} />
       ))}
@@ -270,7 +366,7 @@ function FactItem({ fact, workspaceId, focusId, onFocus, onChanged }: { fact: Fa
   const [editing, setEditing] = useState(false)
   const [showQuote, setShowQuote] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const link = `inline-flex min-w-0 items-center gap-1 rounded text-subtle hover:text-primary-text ${focusRing}`
+  const link = `inline-flex min-w-0 items-center gap-1 rounded py-1.5 text-subtle pointer-coarse:py-2.5 hover:text-primary-text ${focusRing}`
 
   const open = async () => {
     setError(null)
@@ -301,7 +397,7 @@ function FactItem({ fact, workspaceId, focusId, onFocus, onChanged }: { fact: Fa
   }
 
   return (
-    <li ref={item} tabIndex={-1} className={`rounded ${focusRing}`}>
+    <li ref={item} tabIndex={-1} className={`rounded ${JUMP_TARGET} ${focusRing}`}>
       {fact.date && (
         <p className="flex items-center gap-1.5 text-sm font-medium text-primary-text">
           <CalendarDays className="h-3.5 w-3.5" aria-hidden />
@@ -309,7 +405,7 @@ function FactItem({ fact, workspaceId, focusId, onFocus, onChanged }: { fact: Fa
         </p>
       )}
       <p className="mt-0.5 text-fg">{fact.text}</p>
-      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      <div className="flex flex-wrap items-center gap-x-4 text-xs">
         <button onClick={open} title="Open this page in the PDF" className={link}>
           <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="truncate">{fact.filename}</span>
