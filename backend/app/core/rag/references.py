@@ -1,0 +1,69 @@
+"""
+Who is "it"? Notes for the chat, taken from the Timeline's facts.
+
+"It agreed to vacate" tempts a model to name whoever was mentioned last. The
+Timeline read the whole page with that question in mind, so where it has read a
+document, its result is put next to the passage.
+"""
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+
+from app.core.timeline.extract import GENERIC_WORDS
+
+# A sentence that starts by pointing back to somebody. "It is submitted that"
+# and the like point to nobody.
+_POINTS_BACK = re.compile(
+    r"^\W*(?:(?:thereafter|later|then|however|subsequently|also)\W+)?"
+    r"(?:he|she|they|the said \w+|it(?!\s+(?:is|was|has been|appears|seems)\b(?:\W+\w+){0,4}?\W+that\b))\b",
+    re.I,
+)
+
+# Roles that do tell a reader who is meant, although they are not names.
+_PARTIES = {"petitioner", "respondent", "applicant", "appellant", "plaintiff", "defendant", "complainant", "accused"}
+
+RULE = """9. A line starting with "Note:" was added after an earlier reading of the whole page. It is not \
+part of the document, so never mention the note itself. Where it names who is meant, use that name. Where it says that the page does not \
+tell who is meant, name nobody. Quote the sentence and say that the document does not make clear who \
+is meant. That is the answer then: do not say that the information could not be found."""
+
+
+def _subject(text: str, quote: str) -> list[str]:
+    """
+    What the fact puts in the place of "it": the words before the first one that
+    is also in the quote. "Omkar Constructions | never repaid the loan".
+    """
+    in_quote = {w.lower() for w in re.findall(r"\w+", quote)}
+    subject = []
+    for word in re.findall(r"\w+", text):
+        if word.lower() in ("the", "a", "an"):
+            continue
+        if word.lower() in in_quote:
+            break
+        subject.append(word)
+    return subject
+
+
+def _names_someone(words: list[str]) -> bool:
+    return any(w.lower().rstrip("s") in _PARTIES or (w[0].isupper() and w.lower() not in GENERIC_WORDS) for w in words)
+
+
+def notes_by_page(facts: Iterable) -> dict[tuple[int, int], str]:
+    """
+    (document, page) -> the lines to show under the passage of that page.
+    Takes objects with document_id, page_number, text and quote.
+    """
+    lines: dict[tuple[int, int], list[str]] = defaultdict(list)
+    for f in facts:
+        if not _POINTS_BACK.match(f.quote):
+            continue
+        if "unnamed" in f.text.lower() or re.match(r"the said\b", f.text, re.I):
+            meaning = "the page does not tell who is meant."
+        elif _names_someone(_subject(f.text, f.quote)):
+            meaning = f"means: {f.text}"
+        else:
+            # "The claim was rejected", "The authority rejected it": the reading
+            # settled nothing, so there is nothing to pass on.
+            continue
+        lines[(f.document_id, f.page_number)].append(f'Note: "{f.quote}" {meaning}')
+    return {page: "\n".join(dict.fromkeys(found)) for page, found in lines.items()}

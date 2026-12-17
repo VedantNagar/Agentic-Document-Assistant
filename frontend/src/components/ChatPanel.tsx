@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowUp, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Pencil, Plus, Scale, Sparkles, Square, Trash2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { ArrowUp, AlertTriangle, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Pencil, Plus, Scale, Sparkles, Square, Trash2, Upload } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
@@ -9,6 +9,7 @@ import { isCited } from '../lib/citations'
 import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
+import { unclearReference } from '../lib/unclear'
 import { focusRing } from './styles'
 import { Button, ErrorMessage, Input } from './ui'
 
@@ -824,6 +825,7 @@ function Answer({ message, workspaceId }: { message: Message; workspaceId: numbe
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
         <AnswerText text={message.content} />
+        {message.sources && message.sources.length > 0 && <UnclearNotice answer={message.content} sources={message.sources} workspaceId={workspaceId} />}
         {message.sources && message.sources.length > 0 && <Sources sources={message.sources} answer={message.content} workspaceId={workspaceId} />}
         <div className="mt-2">
           <button
@@ -834,6 +836,40 @@ function Answer({ message, workspaceId }: { message: Message; workspaceId: numbe
             {copied === null ? 'Copy answer' : copied ? 'Copied' : 'Copy failed: select the text instead'}
           </button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+// Shown when the answer rests on a sentence such as "It agreed to vacate". The
+// name may well be right, so this says what to check and not that it is wrong.
+function UnclearNotice({ answer, sources, workspaceId }: { answer: string; sources: Source[]; workspaceId: number }) {
+  const unclear = useMemo(() => unclearReference(answer, sources), [answer, sources])
+  const [error, setError] = useState<string | null>(null)
+  if (!unclear) return null
+  const { sentence, source } = unclear
+
+  const open = async () => {
+    setError(null)
+    try {
+      await openDocument(workspaceId, source.document_id, source.page_number)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open the document.')
+    }
+  }
+
+  return (
+    <div role="note" className="mt-3 flex gap-2 rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning-text">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+      <div className="min-w-0">
+        <p>
+          <strong className="font-medium">Check who is meant.</strong> The document says: “{sentence}” If this answer names someone, that is the AI’s reading.
+        </p>
+        <button onClick={open} className={`mt-1 inline-flex items-center gap-1 rounded font-medium underline ${focusRing}`}>
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+          Open page {source.page_number}
+        </button>
+        {error && <p className="mt-1">{error}</p>}
       </div>
     </div>
   )

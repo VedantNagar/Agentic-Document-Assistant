@@ -177,7 +177,7 @@ def _check(item: dict, part: Part) -> ExtractedFact | None:
 
 
 # Capitalised in any case file, so they don't make a sentence specific.
-_GENERIC = set(
+GENERIC_WORDS = set(
     "learned counsel advocate petitioner petitioners respondent respondents applicant applicants appellant "
     "appellants plaintiff plaintiffs defendant defendants deponent court courts hon ble honble honourable "
     "bench judge lord lordship lordships state government authority authorities constitution india indian "
@@ -188,7 +188,7 @@ _GENERIC = set(
 def _has_name(text: str) -> bool:
     # The first word of a sentence is capitalised anyway.
     inside = re.findall(r"(?<![.!?])\s+([A-Z][\w]*)", text)
-    return any(word.lower() not in _GENERIC for word in inside)
+    return any(word.lower() not in GENERIC_WORDS for word in inside)
 
 
 def _is_specific(text: str, quote: str) -> bool:

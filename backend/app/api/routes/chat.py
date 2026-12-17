@@ -15,6 +15,7 @@ from app.database.connection import SessionLocal, get_db
 from app.database.models.chat import Chat
 from app.database.models.document import Document
 from app.database.models.message import Message
+from app.database.models.timeline import Fact, Timeline
 from app.database.models.user import User
 from app.database.models.workspace import Workspace
 from app.database.schemas.chat import (
@@ -26,6 +27,7 @@ from app.database.schemas.chat import (
 )
 from app.core.rag.retriever import retrieve
 from app.core.rag.prompt import build_messages
+from app.core.rag.references import notes_by_page
 from app.core.llm.client import LLMUnavailableError, stream_chat
 from app.core.llm.generation import AnswerStopped, Generation, register, stop_chat, unregister
 from app.core.vectorstore.store import get_vector_store
@@ -363,11 +365,21 @@ def send_message(
             for c in chunks:
                 c["filename"] = filenames.get(c["document_id"], "Document")
 
+            # What the Timeline found out about who is meant, for documents it has read.
+            facts = (
+                db.query(Timeline.document_id, Fact.page_number, Fact.text, Fact.quote)
+                .join(Fact)
+                .filter(Timeline.document_id.in_(doc_ids), Fact.page_number.in_({c["page_number"] for c in chunks}))
+                .order_by(Fact.id)
+                .all()
+            )
+
             # 4. Build the full prompt and call the LLM.
             messages = build_messages(
                 question=body.content,
                 context_chunks=chunks,
                 history=history,
+                notes=notes_by_page(facts),
             )
             # Hand the database connection back while we wait: a slow model can take
             # minutes, and there are only a few connections to share.

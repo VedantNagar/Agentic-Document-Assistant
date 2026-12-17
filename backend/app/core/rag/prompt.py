@@ -1,3 +1,5 @@
+from app.core.rag.references import RULE
+
 SYSTEM_PROMPT = """You are a legal research assistant. Your job is to answer questions \
 about legal documents — writ petitions, court orders, affidavits, judgments, and similar material.
 
@@ -55,6 +57,7 @@ def build_messages(
     question: str,
     context_chunks: list[dict],
     history: list[dict],
+    notes: dict[tuple[int, int], str] | None = None,
 ) -> list[dict]:
     """
     Assemble the full message list to send to the LLM.
@@ -69,15 +72,24 @@ def build_messages(
     not just what fits around the latest user message.
     """
 
+    # Only the notes of pages that were found; see references.py.
+    notes = notes or {}
+    pages = in_reading_order(context_chunks)
+    has_notes = any((c["document_id"], c["page_number"]) in notes for c in pages)
+
     # Label each chunk with its file AND page: with several documents in a
     # workspace, "Page 4" alone is ambiguous and so would the citations be.
     context_text = "\n\n".join(
-        f"[{c.get('filename', 'Document')}, Page {c['page_number']}]\n{c['text']}"
-        for c in in_reading_order(context_chunks)
+        "\n".join(filter(None, [
+            f"[{c.get('filename', 'Document')}, Page {c['page_number']}]",
+            c["text"],
+            notes.get((c["document_id"], c["page_number"])),
+        ]))
+        for c in pages
     )
 
     system_content = (
-        f"{SYSTEM_PROMPT}\n\n"
+        f"{SYSTEM_PROMPT}\n{RULE if has_notes else ''}\n"
         f"--- DOCUMENT CONTEXT ---\n"
         f"{context_text}\n"
         f"--- END CONTEXT ---"
