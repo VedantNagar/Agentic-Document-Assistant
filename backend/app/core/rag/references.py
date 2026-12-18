@@ -21,7 +21,11 @@ _POINTS_BACK = re.compile(
     re.I,
 )
 
-# Roles that do tell a reader who is meant, although they are not names.
+# Roles are not names. For "They removed the fence" the Timeline often writes
+# "the respondents" as a guess, and a chat that is given the guess as a note
+# trusts it: in the test of 2026-12-18 wrong answers rose from 4 to 7 of 20.
+# So a reading that only names a role is not passed on; the chat then reads the
+# passage itself, as without notes. A real name ("Omkar Constructions") is.
 _PARTIES = {"petitioner", "respondent", "applicant", "appellant", "plaintiff", "defendant", "complainant", "accused"}
 
 RULE = """9. A line starting with "Note:" was added after an earlier reading of the whole page. It is not \
@@ -53,7 +57,7 @@ def _subject(text: str, quote: str) -> list[str]:
 
 
 def _names_someone(words: list[str]) -> bool:
-    return any(w.lower().rstrip("s") in _PARTIES or (w[0].isupper() and w.lower() not in GENERIC_WORDS) for w in words)
+    return any(w[0].isupper() and w.lower() not in GENERIC_WORDS and w.lower().rstrip("s") not in _PARTIES for w in words)
 
 
 def notes_by_page(facts: Iterable) -> dict[tuple[int, int], str]:
