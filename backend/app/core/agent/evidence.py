@@ -11,6 +11,7 @@ from app.core.rag.keywords import rank_by_words
 from app.core.rag.prompt import build_messages
 from app.core.rag.references import corrections_by_page, notes_by_page
 from app.core.rag.retriever import retrieve
+from app.core.rag.whole_case import asks_for_whole_case, year_asked
 from app.database.connection import SessionLocal
 from app.database.models.document import Document
 from app.database.models.timeline import Correction, Fact, Timeline
@@ -39,6 +40,12 @@ class Evidence:
             self.filenames = dict(db.query(Document.id, Document.filename).filter(Document.workspace_id == workspace_id).all())
             self.has_timeline = self._query(db).first() is not None
             self._load_page_facts(db)
+        # "Full history", "all payments": the passages hold only some of them.
+        # Added by code, as the model doesn't ask (see whole_case.py). Without a
+        # Timeline this adds only the note that it is missing, which is the point.
+        if asks_for_whole_case(question):
+            year = year_asked(question)
+            self.look_in_timeline(year, year)
 
     # ── The tools. Both return whether they found anything new. ───────────────
 

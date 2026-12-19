@@ -44,6 +44,7 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
     [setSearchParams],
   )
   const showDocuments = useCallback(() => showTab('documents'), [showTab])
+  const showTimeline = useCallback(() => showTab('timeline'), [showTab])
 
   const onDocumentsChange = useCallback((count: number, reading: number) => {
     setDocumentCount(count)
@@ -107,6 +108,7 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
               documentCount={documentCount}
               readingCount={readingCount}
               onGoToDocuments={showDocuments}
+              onGoToTimeline={showTimeline}
             />
           </div>
           <div role="tabpanel" aria-label="Timeline" className={tab === 'timeline' ? '' : 'hidden'}>

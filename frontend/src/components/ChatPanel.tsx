@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowUp, AlertTriangle, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Pencil, Plus, Scale, Sparkles, Square, Trash2, Upload } from 'lucide-react'
+import { ArrowUp, AlertTriangle, CalendarDays, Check, Copy, ExternalLink, FileText, Loader2, MessageSquare, Pencil, Plus, Scale, Sparkles, Square, Trash2, Upload } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
@@ -64,12 +64,14 @@ export function ChatPanel({
   documentCount,
   readingCount,
   onGoToDocuments,
+  onGoToTimeline,
 }: {
   workspaceId: number
   visible: boolean // false while the Documents tab is open
   documentCount: number
   readingCount: number // uploaded, but not searchable yet
   onGoToDocuments: () => void
+  onGoToTimeline: () => void
 }) {
   const [chats, setChats] = useState<Chat[]>([])
   const [conversation, setConversation] = useState<Conversation>({ chatId: null, messages: [] })
@@ -426,7 +428,7 @@ export function ChatPanel({
 
             {showEmpty && <EmptyChat documentCount={documentCount} onAsk={send} onGoToDocuments={onGoToDocuments} />}
 
-            {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id} text={m.content} /> : <Answer key={m.id} message={m} workspaceId={workspaceId} />))}
+            {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id} text={m.content} /> : <Answer key={m.id} message={m} workspaceId={workspaceId} onGoToTimeline={onGoToTimeline} />))}
 
             {draft && (
               <div id={DRAFT_ID} className="flex scroll-mt-4 gap-3">
@@ -827,7 +829,7 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function Answer({ message, workspaceId }: { message: Message; workspaceId: number }) {
+function Answer({ message, workspaceId, onGoToTimeline }: { message: Message; workspaceId: number; onGoToTimeline: () => void }) {
   const [copied, setCopied] = useState<boolean | null>(null) // null = not tried
 
   // Lawyers paste answers into notes and drafts; one click beats selecting text.
@@ -841,6 +843,18 @@ function Answer({ message, workspaceId }: { message: Message; workspaceId: numbe
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
         <AnswerText text={message.content} />
+        {/* A list in the chat comes from a few passages, or from the Timeline that
+            may not hold every document yet. Where the answer says so, the full
+            list is one click away. */}
+        {/\bTimeline tab\b/i.test(message.content) && (
+          <button
+            onClick={onGoToTimeline}
+            className={`mt-2 inline-flex items-center gap-1.5 rounded-md py-0.5 text-sm font-medium text-primary-text underline pointer-coarse:py-2 ${focusRing}`}
+          >
+            <CalendarDays className="h-4 w-4" aria-hidden />
+            Open the Timeline
+          </button>
+        )}
         {message.sources && message.sources.length > 0 && <UnclearNotice answer={message.content} sources={message.sources} workspaceId={workspaceId} />}
         {message.sources && message.sources.length > 0 && <Sources sources={message.sources} answer={message.content} workspaceId={workspaceId} />}
         <div className="mt-2">
