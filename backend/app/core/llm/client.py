@@ -57,10 +57,15 @@ class Target:
     api_key: str | None
     model: str
     timeout: float
+    # Which of several keys for the same provider, counted from 1. Limits are
+    # per account, so each key needs its own cool-down, and logs must tell them
+    # apart without showing the key itself.
+    account: int = 1
 
     @property
     def name(self) -> str:
-        return f"{self.provider}:{self.model}"
+        account = f"#{self.account}" if self.account > 1 else ""
+        return f"{self.provider}{account}:{self.model}"
 
 
 def _split(value: str) -> list[str]:
@@ -70,11 +75,14 @@ def _split(value: str) -> list[str]:
 def _provider_targets(provider: str) -> list[Target]:
     """Expand one provider name into its models. A provider without a key is skipped."""
     if provider == "groq":
-        if not settings.GROQ_API_KEY:
-            return []
+        # Several keys, one per person's account, separated by commas. Each model
+        # is tried with every key before the next, weaker model: the best model
+        # stays in use for as long as any account still has some of its limit.
+        keys = _split(settings.GROQ_API_KEY or "")
         return [
-            Target("groq", "https://api.groq.com/openai/v1", settings.GROQ_API_KEY, m, settings.CLOUD_LLM_TIMEOUT)
+            Target("groq", "https://api.groq.com/openai/v1", key, m, settings.CLOUD_LLM_TIMEOUT, account)
             for m in _split(settings.GROQ_MODELS)
+            for account, key in enumerate(keys, 1)
         ]
     if provider == "openrouter":
         if not settings.OPENROUTER_API_KEY:

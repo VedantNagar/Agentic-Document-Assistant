@@ -66,6 +66,8 @@ class Settings(BaseSettings):
 
     # Groq free tier. Limits are per model, so listing several models
     # multiplies the daily free capacity. Llama models are no longer free there.
+    # Several keys may be given, separated by commas: one per person's account,
+    # never several accounts of one person, which Groq's rules forbid.
     GROQ_API_KEY: str | None = None
     GROQ_MODELS: str = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
 
