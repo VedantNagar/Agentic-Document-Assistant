@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Camera, KeyRound, Trash2, UserRound, type LucideIcon } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { api } from '../api/client'
-import type { User, Workspace } from '../api/types'
+import { api, tokenStore } from '../api/client'
+import type { TokenResponse, User, Workspace } from '../api/types'
 import { useAuth } from '../auth/useAuth'
 import { Avatar } from '../components/Avatar'
 import { focusRing } from '../components/styles'
@@ -345,14 +345,17 @@ function PasswordForm() {
     }
     setSaving(true)
     try {
-      await api<void>('/auth/me/password', {
+      // The change logs out every other device: their tokens no longer
+      // match. This device gets a new token back and keeps working.
+      const { access_token } = await api<TokenResponse>('/auth/me/password', {
         method: 'PUT',
         body: JSON.stringify({ current_password: current, new_password: next }),
       })
+      tokenStore.set(access_token)
       setCurrent('')
       setNext('')
       setConfirm('')
-      setMessage({ ok: true, text: 'Password changed.' })
+      setMessage({ ok: true, text: 'Password changed. Any other device signed in to this account has been logged out.' })
     } catch (err) {
       setMessage({ ok: false, text: errorText(err, 'Could not change your password.') })
     } finally {

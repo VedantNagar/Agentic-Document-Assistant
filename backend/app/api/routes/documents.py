@@ -1,4 +1,5 @@
 import io
+import re
 import uuid
 
 from urllib.parse import quote
@@ -23,6 +24,30 @@ router = APIRouter(
     prefix="/workspaces/{workspace_id}/documents",
     tags=["Documents"]
 )
+
+
+def _display_name(name: str) -> str:
+    """
+    The file's own name without any folder part, as shown in the app.
+
+    WHY: the name comes from the browser and anyone can send any text, e.g.
+    "../7/notes.pdf". Both / and \\ count as separators.
+    """
+    return re.split(r"[\\/]", name)[-1].strip() or "document.pdf"
+
+
+def _storage_name(name: str) -> str:
+    """
+    The same name made safe for a file on disk: only letters, digits, space,
+    dot, dash and underscore; anything else becomes "_".
+
+    WHY: the storage already refuses paths outside its folder, but a name
+    with "../" could still put the file into another workspace's folder.
+    This copy is never shown, so it can be strict; the name in the app keeps
+    brackets and every language's letters.
+    """
+    safe = re.sub(r"[^\w. -]", "_", _display_name(name)).strip(" .")
+    return safe[-150:] or "document.pdf"
 
 
 # Upload a new document into a workspace
@@ -64,14 +89,15 @@ async def upload_document(
     file_size = len(content)
 
     # uuid4 prefix prevents collisions if the same filename is uploaded twice
-    storage_key = f"workspaces/{workspace_id}/{uuid.uuid4()}_{file.filename}"
+    filename = _display_name(file.filename)
+    storage_key = f"workspaces/{workspace_id}/{uuid.uuid4()}_{_storage_name(file.filename)}"
 
     storage = get_storage()
     storage.save(io.BytesIO(content), storage_key)
 
     document = Document(
         workspace_id=workspace_id,
-        filename=file.filename,
+        filename=filename,
         mime_type=file.content_type,
         file_size=file_size,
         storage_key=storage_key,

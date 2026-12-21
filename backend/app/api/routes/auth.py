@@ -18,7 +18,7 @@ from app.database.schemas.user import (
     UserResponse,
 )
 from app.auth.hashing import hash_password, verify_password
-from app.auth.jwt import create_access_token
+from app.auth.jwt import create_access_token, password_stamp
 from app.auth.dependencies import get_current_user
 from app.api.routes.workspaces import purge_workspace_files
 
@@ -27,6 +27,17 @@ router = APIRouter(
     prefix="/auth",
     tags=["Authentication"]
 )
+
+
+# Checked when the email has no account, so a wrong email takes as long as a
+# wrong password (bcrypt takes ~0.2 s). Without it, a fast "no" would tell
+# anyone which emails have accounts here.
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+
+
+def _token_for(user: User) -> str:
+    # "pwd" ties the token to the current password: see password_stamp.
+    return create_access_token(data={"sub": str(user.id), "pwd": password_stamp(user.hashed_password)})
 
 
 # Lets the register page show the invite code field only when it's needed.
@@ -99,17 +110,17 @@ def login_user(
     # Look up user by email
     user = db.query(User).filter(User.email == credentials.email).first()
 
-    if not user or not verify_password(credentials.password, user.hashed_password):
+    # Always run one bcrypt check, so both kinds of wrong answer take as long.
+    password_ok = verify_password(credentials.password, user.hashed_password if user else _DUMMY_HASH)
+
+    if not user or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Encode the user's id as the JWT subject claim.
-    token = create_access_token(data={"sub": str(user.id)})
-
-    return TokenResponse(access_token=token)
+    return TokenResponse(access_token=_token_for(user))
 
 
 @router.get(
@@ -164,7 +175,7 @@ def update_me(
     return current_user
 
 
-@router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.put("/me/password", response_model=TokenResponse)
 def change_password(
     body: PasswordChange,
     db: Session = Depends(get_db),
@@ -173,7 +184,9 @@ def change_password(
     _check_password(current_user, body.current_password)
     current_user.hashed_password = hash_password(body.new_password)
     db.commit()
-    return None
+    # Every older token is now refused (other devices are logged out). This
+    # device gets a new one, so the person who changed it stays logged in.
+    return TokenResponse(access_token=_token_for(current_user))
 
 
 @router.put("/me/avatar", response_model=UserResponse)

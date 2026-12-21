@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -8,17 +8,9 @@
          "auto dark mode" leave it alone instead of recolouring it. -->
     <meta name="color-scheme" content="light dark" />
     <title>Legal Research Assistant</title>
-    <script>
-      // Runs before the page is drawn: apply the saved or system theme now,
-      // otherwise a dark-mode user sees a white flash while React loads.
-      ;(function () {
-        try {
-          var t = localStorage.getItem('theme') || 'system'
-          var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-          if (dark) document.documentElement.classList.add('dark')
-        } catch (e) {}
-      })()
-    </script>
+    <!-- Must stay a plain (not module) script in <head>, so it runs before
+         the page is drawn. See the comment inside the file. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

@@ -22,5 +22,8 @@
         Referrer-Policy "strict-origin-when-cross-origin"
         # Remove the "Server: Caddy" banner; no need to advertise software.
         -Server
+        # Content-Security-Policy is not set here: the frontend's nginx.conf
+        # sets it on the page and Caddy passes it on. One copy, so the
+        # laptop and the online version can't end up with different rules.
     }
 }

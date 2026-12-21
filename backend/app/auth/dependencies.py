@@ -3,6 +3,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
+from app.auth.jwt import password_stamp
 from app.config import settings
 from app.database.connection import get_db
 from app.database.models.user import User
@@ -43,6 +44,11 @@ def get_current_user(
     user = db.query(User).filter(User.id == int(user_id)).first()
 
     if user is None:
+        raise credentials_exception
+
+    # A token made before the last password change carries an old stamp (or
+    # none), so changing the password logs out every other device.
+    if payload.get("pwd") != password_stamp(user.hashed_password):
         raise credentials_exception
 
     return user

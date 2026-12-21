@@ -1,7 +1,21 @@
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from jose import jwt
 from app.config import settings
+
+
+def password_stamp(hashed_password: str) -> str:
+    """
+    A short fingerprint of the user's current password hash, put in every token.
+
+    WHY: a token stays valid for hours. Without this, changing the password
+    would not log out a stolen token or a laptop left logged in. bcrypt makes
+    a new hash (new salt) on every change, so the stamp changes too and every
+    older token stops matching. Hashing the hash again means the token, which
+    anyone holding it can read, carries no part of the real hash.
+    """
+    return hashlib.sha256(hashed_password.encode()).hexdigest()[:16]
 
 def create_access_token(
     data: dict,
