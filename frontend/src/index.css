@@ -8,6 +8,10 @@
    choice or the system setting), not only the system setting. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* "short:" applies when little height is left: a phone with its keyboard open,
+   or on its side. The chat then hides everything but the conversation. */
+@custom-variant short (@media (max-height: 32rem));
+
 /* ── Colour tokens ─────────────────────────────────────────────────────────
    Components use these names (bg-surface, text-muted, border-line …), never
    raw colours. Light and dark themes only change what the names mean, so

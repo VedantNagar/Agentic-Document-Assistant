@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCloud, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { api, apiUpload } from '../api/client'
-import type { DocumentInfo, DocumentStatus } from '../api/types'
+import type { DocumentInfo, DocumentStatus, Fact, Timeline } from '../api/types'
 import { formatDate, formatDateTime, formatSize, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
 import { focusRing } from './styles'
@@ -166,6 +166,8 @@ export function DocumentsPanel({
     setDocuments((list) => list?.filter((d) => d.id !== id) ?? null)
   }
 
+  const slim = documents !== null && documents.length > 0
+
   return (
     <section className="mt-6 space-y-6">
       {dragging &&
@@ -180,16 +182,25 @@ export function DocumentsPanel({
           document.body,
         )}
 
-      <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-line bg-surface px-6 py-10 text-center">
-        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-primary-text">
-          <UploadCloud className="h-6 w-6" aria-hidden />
+      {/* Large and inviting while there is nothing else to do here; a slim bar
+          once there are documents, as those are then what people come for. */}
+      <div
+        className={`flex rounded-2xl border-2 border-dashed border-line bg-surface ${
+          slim ? 'flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3' : 'flex-col items-center px-6 py-10 text-center'
+        }`}
+      >
+        <span className={`flex shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-text ${slim ? 'h-10 w-10' : 'h-12 w-12'}`}>
+          <UploadCloud className={slim ? 'h-5 w-5' : 'h-6 w-6'} aria-hidden />
         </span>
-        <p className="mt-3 font-medium text-fg">Drag PDF files here</p>
-        <p className="text-sm text-muted">or</p>
-        <Button type="button" variant="secondary" className="mt-2" onClick={() => fileInput.current?.click()}>
+        <div className={slim ? 'min-w-0 flex-1 basis-48' : 'mt-3'}>
+          {/* Files can't be dragged on a touch screen, so don't suggest it. */}
+          <p className="font-medium text-fg pointer-coarse:hidden">Drag PDF files here</p>
+          <p className="hidden font-medium text-fg pointer-coarse:block">{slim ? 'Add more PDF files' : 'Add PDF files'}</p>
+          <p className="mt-0.5 text-xs text-subtle">PDF only, up to {MAX_SIZE_MB} MB each. Scanned PDFs are read with OCR.</p>
+        </div>
+        <Button type="button" variant="secondary" className={slim ? 'max-sm:w-full' : 'mt-4'} onClick={() => fileInput.current?.click()}>
           Choose files
         </Button>
-        <p className="mt-3 text-xs text-subtle">PDF only, up to {MAX_SIZE_MB} MB each. Scanned PDFs are read with OCR.</p>
         <input
           ref={fileInput}
           type="file"
@@ -287,11 +298,36 @@ const STATUS: Record<DocumentStatus, { label: string; className: string; Icon: t
   failed: { label: 'Failed', className: 'bg-danger-soft text-danger-text', Icon: AlertTriangle },
 }
 
+// What disappears from the Timeline together with a document; '' if nothing.
+function describeLoss(facts: Fact[]): string {
+  if (facts.length === 0) return ''
+  const entries = `This also deletes its ${plural(facts.length, 'Timeline entry', 'Timeline entries')}`
+  const corrected = facts.filter((f) => f.original).length
+  return corrected ? `${entries}, including ${plural(corrected, 'correction')} you made. Your corrections can't be brought back.` : `${entries}.`
+}
+
 function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: number) => void }) {
   const [confirming, setConfirming] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [timelineLoss, setTimelineLoss] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const status = STATUS[doc.status]
+
+  // Deleting a document also deletes its Timeline entries, with the corrections
+  // the user typed. Those can't be brought back, so say it before asking. We
+  // look this up now because it may have changed since the page was opened.
+  const askToDelete = async () => {
+    setChecking(true)
+    try {
+      const { facts } = await api<Timeline>(`/workspaces/${doc.workspace_id}/timeline`)
+      setTimelineLoss(describeLoss(facts.filter((f) => f.document_id === doc.id)))
+    } catch {
+      setTimelineLoss('Its Timeline entries, and any corrections you made to them, are deleted too.')
+    }
+    setChecking(false)
+    setConfirming(true)
+  }
 
   const remove = async () => {
     setBusy(true)
@@ -346,19 +382,23 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
         </span>
         {!confirming && (
           <button
-            onClick={() => setConfirming(true)}
+            onClick={askToDelete}
+            disabled={checking}
             aria-label={`Delete ${doc.filename}`}
             title="Delete"
             className={`rounded-lg p-2 text-subtle hover:bg-danger-soft hover:text-danger-text ${focusRing}`}
           >
-            <Trash2 className="h-4 w-4" aria-hidden />
+            {checking ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Trash2 className="h-4 w-4" aria-hidden />}
           </button>
         )}
       </div>
 
       {confirming && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger-text">
-          <span className="mr-auto">Delete this document? Answers will no longer use it.</span>
+        <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger-text">
+          <div className="mr-auto">
+            <p>Delete this document? Answers will no longer use it.</p>
+            {timelineLoss && <p className="font-medium">{timelineLoss}</p>}
+          </div>
           <Button variant="danger" size="sm" loading={busy} onClick={remove}>
             Confirm delete
           </Button>

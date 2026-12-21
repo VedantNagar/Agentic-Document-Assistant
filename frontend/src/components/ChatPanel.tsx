@@ -5,7 +5,8 @@ import { useSearchParams } from 'react-router'
 import remarkGfm from 'remark-gfm'
 import { api, apiEvents, ApiError } from '../api/client'
 import type { AnswerEvent, Chat, Message, Source } from '../api/types'
-import { isCited } from '../lib/citations'
+import { splitSources } from '../lib/citations'
+import { copyAnswer } from '../lib/copyAnswer'
 import { cleanExcerpt } from '../lib/excerpt'
 import { formatDate, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
@@ -43,8 +44,6 @@ interface Writing {
 const REDRAW_MS = 50
 
 const DRAFT_ID = 'answer-draft'
-
-const MAX_UNCITED = 5
 
 // How often to look for an answer whose stream we lost, and for how long
 // (the slowest model, on our own server, may take 5 minutes).
@@ -383,7 +382,7 @@ export function ChatPanel({
   const showEmpty = !loadingMessages && messages.length === 0 && !writingHere
 
   return (
-    <div className="mt-4 grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
+    <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-4 md:mt-4 md:grid-cols-[14rem_minmax(0,1fr)]">
       {/* Chat list: a sidebar on wide screens, a dropdown on phones. */}
       <aside className="hidden min-h-0 flex-col gap-3 md:flex">
         <Button variant="secondary" onClick={() => selectChat(null)} className="w-full">
@@ -398,11 +397,13 @@ export function ChatPanel({
         </ul>
       </aside>
 
-      <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
+      {/* On phones it runs to the edges of the screen (the negative margins undo
+          the page's own), because every bit of a frame is taken from the text. */}
+      <section className="-mx-4 -mb-4 flex min-h-0 flex-col overflow-hidden border-line bg-surface sm:-mx-6 md:m-0 md:rounded-2xl md:border md:shadow-sm">
         {/* The key closes an open rename or delete question when the chat changes. */}
         <PhoneChatBar key={chatId} chats={chats} chatId={chatId} onSelect={selectChat} onRename={renameChat} onDelete={deleteChat} />
 
-        <div ref={scroller} className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+        <div ref={scroller} className="flex-1 overflow-y-auto px-4 py-4 sm:px-8 sm:py-6">
           <div className="mx-auto max-w-3xl space-y-6">
             {loadingMessages && chatId === failedChatId && (
               <div className="pt-10 text-center">
@@ -449,15 +450,15 @@ export function ChatPanel({
           </div>
         </div>
 
-        <div className="border-t border-line bg-surface p-3 sm:px-8 sm:py-4">
+        <div className="border-t border-line bg-surface px-3 py-2 sm:px-8 sm:py-4">
           <div className="mx-auto max-w-3xl">
             <p role="status" className="sr-only">
               {announcement}
             </p>
             {error && <ErrorMessage className="mb-2">{error}</ErrorMessage>}
             {readingCount > 0 && (
-              <p className="mb-2 flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning-text">
-                <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden />
+              <p className="mb-2 flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-1.5 text-xs text-warning-text sm:py-2 sm:text-sm short:hidden">
+                <Loader2 className="sm:mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden />
                 {plural(readingCount, 'document')} still being read. Answers will include {readingCount === 1 ? 'it' : 'them'} once ready.
               </p>
             )}
@@ -502,10 +503,12 @@ export function ChatPanel({
                 </button>
               )}
             </form>
-            <p className="mt-2 text-center text-xs text-subtle">
-              {/* Phones have no Shift+Enter, so the keyboard tip is for wider screens only. */}
-              <span className="hidden sm:inline">Enter to send, Shift+Enter for a new line. </span>
-              Answers come only from your documents; check the sources before relying on them.
+            <p className="mt-1.5 text-center text-xs text-subtle sm:mt-2 short:hidden">
+              {/* Phones have no Shift+Enter and little room: one short line there. */}
+              <span className="hidden sm:inline">
+                Enter to send, Shift+Enter for a new line. Answers come only from your documents; check the sources before relying on them.
+              </span>
+              <span className="sm:hidden">Check the sources before relying on an answer.</span>
             </p>
           </div>
         </div>
@@ -757,7 +760,7 @@ function ChatListItem({
 
 function AssistantAvatar() {
   return (
-    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-text" aria-hidden>
+    <span className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-text sm:flex" aria-hidden>
       <Scale className="h-3.5 w-3.5" />
     </span>
   )
@@ -843,31 +846,17 @@ function UserMessage({ text }: { text: string }) {
   )
 }
 
-// Copy text even where the modern clipboard API is unavailable (it needs
-// HTTPS, and some browsers refuse it): fall back to the old select-and-copy.
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.position = 'fixed'
-    area.style.opacity = '0'
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
-  }
-}
-
 function Answer({ message, workspaceId, onGoToTimeline }: { message: Message; workspaceId: number; onGoToTimeline: () => void }) {
   const [copied, setCopied] = useState<boolean | null>(null) // null = not tried
 
   // Lawyers paste answers into notes and drafts; one click beats selecting text.
+  const text = useRef<HTMLDivElement>(null)
   const copy = async () => {
-    setCopied(await copyText(message.content))
+    if (!text.current) return
+    const { main, cited } = splitSources(message.content, message.sources ?? [])
+    const pages = main.map((s) => `${s.filename ?? `Document ${s.document_id}`}, page ${s.page_number}`)
+    // If the answer names no page, don't present the pages as proof of it.
+    setCopied(await copyAnswer(text.current, cited ? 'Sources' : 'Pages searched', pages))
     setTimeout(() => setCopied(null), 2000)
   }
 
@@ -875,7 +864,9 @@ function Answer({ message, workspaceId, onGoToTimeline }: { message: Message; wo
     <div id={`answer-${message.id}`} className="flex scroll-mt-4 gap-3">
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
-        <AnswerText text={message.content} />
+        <div ref={text}>
+          <AnswerText text={message.content} />
+        </div>
         {/* A list in the chat comes from a few passages, or from the Timeline that
             may not hold every document yet. Where the answer says so, the full
             list is one click away. */}
@@ -940,14 +931,9 @@ function UnclearNotice({ answer, sources, workspaceId }: { answer: string; sourc
 
 // Each source is a chip; clicking one shows the passage the answer used, so
 // the user can check the answer against the document instead of trusting it.
-//
-// About ten pages are searched per answer but only a few end up in it, so the
-// cited ones are shown and the rest wait behind a button.
+// The pages that were searched but not cited wait behind a button.
 function Sources({ sources: all, answer, workspaceId }: { sources: Source[]; answer: string; workspaceId: number }) {
-  const cited = all.filter((s) => isCited(answer, s))
-  const others = all.filter((s) => !cited.includes(s))
-  // Nothing recognised as cited: show the best matches, as the list is sorted.
-  const main = cited.length > 0 ? cited : others.splice(0, MAX_UNCITED)
+  const { main, others } = splitSources(answer, all)
   const [showAll, setShowAll] = useState(false)
   const sources = showAll ? [...main, ...others] : main
   const [open, setOpen] = useState<number | null>(null)

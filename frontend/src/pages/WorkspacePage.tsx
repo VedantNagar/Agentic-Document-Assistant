@@ -71,18 +71,22 @@ function WorkspaceView({ workspaceId }: { workspaceId: string }) {
     // The chat fills the window exactly, so only the messages scroll and the
     // question box is always in reach. Documents scroll like a normal page.
     <div
-      className={`mx-auto flex max-w-7xl flex-col px-4 pt-5 pb-4 sm:px-6 lg:px-8 ${
-        tab === 'chat' ? 'h-[calc(100dvh-3.5rem)] min-h-128 lg:h-dvh' : ''
+      className={`mx-auto flex max-w-7xl flex-col px-4 pb-4 sm:px-6 lg:px-8 ${
+        tab === 'chat' ? 'h-[calc(100dvh-3.5rem)] min-h-64 pt-3 md:pt-5 lg:h-dvh short:pt-2' : 'pt-5'
       }`}
     >
       {error && <ErrorMessage className="mt-4">{error}</ErrorMessage>}
       {!workspace && !error && <div className="mt-4 h-10 w-64 animate-pulse rounded-lg bg-surface-2" />}
       {workspace && (
         <>
-          <h1 className="truncate font-serif text-2xl font-semibold tracking-tight text-fg">{workspace.name}</h1>
-          {workspace.description && <p className="mt-0.5 truncate text-sm text-muted" title={workspace.description}>{workspace.description}</p>}
+          {/* In the chat, phones show less of this, to leave room for the messages.
+              sr-only: still read out by screen readers. */}
+          <h1 className={`truncate font-serif font-semibold tracking-tight text-fg ${tab === 'chat' ? 'text-xl md:text-2xl short:sr-only' : 'text-2xl'}`}>
+            {workspace.name}
+          </h1>
+          {workspace.description && <p className={`mt-0.5 truncate text-sm text-muted ${tab === 'chat' ? 'max-md:hidden short:hidden' : ''}`} title={workspace.description}>{workspace.description}</p>}
 
-          <nav className="mt-4 flex shrink-0 gap-6 border-b border-line" role="tablist">
+          <nav className={`flex shrink-0 gap-6 border-b border-line ${tab === 'chat' ? 'mt-2 md:mt-4 short:mt-0' : 'mt-4'}`} role="tablist">
             <button role="tab" aria-selected={tab === 'chat'} onClick={() => showTab('chat')} className={tabClass('chat')}>
               <MessageSquare className="h-4 w-4" aria-hidden />
               Chat

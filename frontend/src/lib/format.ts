@@ -30,7 +30,7 @@ export function formatSize(bytes: number): string {
 }
 
 // "1 document", "3 documents"
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
 
 // "Varun Pant" -> "VP", for the avatar circle.
 export function initials(name: string): string {
