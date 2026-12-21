@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, Trash2, UploadCloud, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Clock, FileText, Loader2, RotateCw, Trash2, UploadCloud, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { api, apiUpload } from '../api/client'
+import { api, ApiError, apiUpload } from '../api/client'
 import type { DocumentInfo, DocumentStatus, Fact, Timeline } from '../api/types'
 import { formatDate, formatDateTime, formatSize, plural } from '../lib/format'
 import { openDocument } from '../lib/openDocument'
@@ -27,6 +27,7 @@ interface UploadItem {
   name: string
   progress: number | null // percent sent; null = waiting for its turn
   error: string | null
+  duplicate?: File // already in the workspace; kept here so it can be sent anyway
 }
 
 export function DocumentsPanel({
@@ -88,17 +89,19 @@ export function DocumentsPanel({
   const updateUpload = (key: string, change: Partial<UploadItem>) =>
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...change } : u)))
 
-  const uploadFile = async (file: File, key: string) => {
+  const uploadFile = async (file: File, key: string, allowDuplicate: boolean) => {
     updateUpload(key, { progress: 0 })
     const form = new FormData()
     form.append('file', file)
     try {
-      const doc = await apiUpload<DocumentInfo>(`/workspaces/${workspaceId}/documents`, form, (progress) => updateUpload(key, { progress }))
+      const doc = await apiUpload<DocumentInfo>(`/workspaces/${workspaceId}/documents${allowDuplicate ? '?allow_duplicate=true' : ''}`, form, (progress) => updateUpload(key, { progress }))
       changes.current++
       setDocuments((list) => [doc, ...(list ?? [])])
       setUploads((list) => list.filter((u) => u.key !== key)) // now shown in the list itself
     } catch (err) {
-      updateUpload(key, { error: err instanceof Error ? err.message : 'Upload failed.' })
+      // 409 = the same file is already here. Usually a mistake, so we ask first.
+      const duplicate = err instanceof ApiError && err.status === 409 ? file : undefined
+      updateUpload(key, { error: err instanceof Error ? err.message : 'Upload failed.', duplicate })
     }
   }
 
@@ -106,11 +109,14 @@ export function DocumentsPanel({
   // 20 PDFs shouldn't start 20 parallel uploads and OCR jobs on a small
   // server. Each file waits for the one before it.
   const queue = useRef(Promise.resolve())
+  const enqueue = (file: File, key: string, allowDuplicate = false) => {
+    queue.current = queue.current.then(() => uploadFile(file, key, allowDuplicate))
+  }
   const uploadFiles = (files: File[]) => {
     const items = files.map((file) => ({ file, key: crypto.getRandomValues(new Uint32Array(2)).join('-'), error: rejectReason(file) }))
     setUploads((list) => [...list, ...items.map(({ file, key, error }) => ({ key, name: file.name, progress: null, error }))])
     for (const { file, key, error } of items) {
-      if (!error) queue.current = queue.current.then(() => uploadFile(file, key))
+      if (!error) enqueue(file, key)
     }
   }
 
@@ -160,6 +166,16 @@ export function DocumentsPanel({
     window.addEventListener('beforeunload', ask)
     return () => window.removeEventListener('beforeunload', ask)
   }, [uploading])
+
+  const uploadAnyway = (key: string, file: File) => {
+    updateUpload(key, { progress: null, error: null, duplicate: undefined })
+    enqueue(file, key, true)
+  }
+
+  const updated = (doc: DocumentInfo) => {
+    changes.current++
+    setDocuments((list) => list?.map((d) => (d.id === doc.id ? doc : d)) ?? null)
+  }
 
   const removed = (id: number) => {
     changes.current++
@@ -218,14 +234,20 @@ export function DocumentsPanel({
       {uploads.length > 0 && (
         <ul className="space-y-2">
           {uploads.map((u) => (
-            <li key={u.key} className="flex items-center gap-3 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm">
+            <li key={u.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm">
               <FileText className="h-4 w-4 shrink-0 text-subtle" aria-hidden />
               <span className="min-w-0 flex-1 truncate text-fg">{u.name}</span>
               {u.error ? (
                 <>
-                  <span role="alert" className="text-danger-text">
+                  {/* On phones the message gets a line of its own, below the name. */}
+                  <span role="alert" className={`max-sm:order-last max-sm:w-full ${u.duplicate ? 'text-warning-text' : 'text-danger-text'}`}>
                     {u.error}
                   </span>
+                  {u.duplicate && (
+                    <Button variant="secondary" size="sm" className="max-sm:order-last" onClick={() => uploadAnyway(u.key, u.duplicate!)}>
+                      Upload anyway
+                    </Button>
+                  )}
                   <button
                     onClick={() => setUploads((x) => x.filter((y) => y.key !== u.key))}
                     aria-label="Dismiss"
@@ -262,7 +284,7 @@ export function DocumentsPanel({
           </div>
           <ul className="divide-y divide-line">
             {documents.map((doc) => (
-              <DocumentRow key={doc.id} doc={doc} onDeleted={removed} />
+              <DocumentRow key={doc.id} doc={doc} onDeleted={removed} onUpdated={updated} />
             ))}
           </ul>
         </Card>
@@ -306,9 +328,18 @@ function describeLoss(facts: Fact[]): string {
   return corrected ? `${entries}, including ${plural(corrected, 'correction')} you made. Your corrections can't be brought back.` : `${entries}.`
 }
 
-function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: number) => void }) {
+function DocumentRow({
+  doc,
+  onDeleted,
+  onUpdated,
+}: {
+  doc: DocumentInfo
+  onDeleted: (id: number) => void
+  onUpdated: (doc: DocumentInfo) => void
+}) {
   const [confirming, setConfirming] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [timelineLoss, setTimelineLoss] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -339,6 +370,17 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
       setError(err instanceof Error ? err.message : 'Could not delete.')
       setBusy(false)
     }
+  }
+
+  const retry = async () => {
+    setRetrying(true)
+    setError(null)
+    try {
+      onUpdated(await api<DocumentInfo>(`/workspaces/${doc.workspace_id}/documents/${doc.id}/retry`, { method: 'POST' }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start again.')
+    }
+    setRetrying(false)
   }
 
   const open = async () => {
@@ -408,7 +450,16 @@ function DocumentRow({ doc, onDeleted }: { doc: DocumentInfo; onDeleted: (id: nu
         </div>
       )}
       {doc.status === 'failed' && (
-        <p className="ml-12 mt-1 text-xs text-danger-text">This file could not be read. Delete it and try uploading it again.</p>
+        <div className="ml-12 mt-1 text-xs text-danger-text">
+          <p>{doc.failure?.reason ?? 'This file could not be read.'}</p>
+          {/* No button where it can't help, e.g. for a file with a password. */}
+          {(doc.failure?.can_retry ?? true) && (
+            <Button variant="secondary" size="sm" className="mt-2" loading={retrying} onClick={retry}>
+              {!retrying && <RotateCw className="h-3.5 w-3.5" aria-hidden />}
+              Try again
+            </Button>
+          )}
+        </div>
       )}
       {error && <p role="alert" className="ml-12 mt-1 text-xs text-danger-text">{error}</p>}
     </li>

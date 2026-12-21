@@ -5,6 +5,7 @@ import pytesseract
 from pdf2image import convert_from_path
 
 from app.config import settings
+from app.core.documents.failures import DAMAGED, UnreadableDocument
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,8 @@ def extract_pages(pdf_path: str) -> list[ExtractionResult]:
          Fall back to Tesseract OCR on a rasterised image of that page.
 
     Returns a list of ExtractionResult, one per page, in order.
-    Raises ValueError if the file has no pages or is not a valid PDF.
+    Raises an error if the file has no pages, is locked or is not a valid PDF;
+    failures.explain() turns it into a reason for the user.
     """
 
     results: list[ExtractionResult] = []
@@ -44,7 +46,7 @@ def extract_pages(pdf_path: str) -> list[ExtractionResult]:
         total_pages = len(pdf.pages)
 
         if total_pages == 0:
-            raise ValueError(f"PDF has no pages: {pdf_path}")
+            raise UnreadableDocument(DAMAGED)
 
         logger.info(f"Extracting {total_pages} pages from {pdf_path}")
 

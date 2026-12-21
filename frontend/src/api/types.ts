@@ -31,6 +31,9 @@ export interface DocumentInfo {
   mime_type: string
   file_size: number // bytes
   status: DocumentStatus
+  // Why it failed, and whether reading the same file again may help. Null
+  // unless it failed, or if it failed before reasons were saved.
+  failure: { reason: string; can_retry: boolean } | null
   created_at: string
 }
 

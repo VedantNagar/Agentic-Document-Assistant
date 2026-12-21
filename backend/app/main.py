@@ -13,6 +13,7 @@ from app.config import settings
 from app.database.connection import Base, engine
 from app.database import models
 from app.api.routes.router import api_router
+from app.core.documents.processor import fail_interrupted
 from app.core.timeline.worker import resume_unfinished
 
 IS_PRODUCTION = settings.ENVIRONMENT == "production"
@@ -47,6 +48,7 @@ app = FastAPI(
 # Safe to call on every startup — skips tables that already exist.
 Base.metadata.create_all(bind=engine)
 
+fail_interrupted()
 resume_unfinished()
 
 # Register all API routes under /api

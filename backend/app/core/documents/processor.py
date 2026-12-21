@@ -1,15 +1,37 @@
 import logging
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from app.config import settings
 from app.database.connection import SessionLocal
-from app.database.models.document import Document
+from app.database.models.document import Document, DocumentFailure
 from app.core.documents.extractor import extract_pages
 from app.core.documents.chunker import chunk_pages
+from app.core.documents.failures import INTERRUPTED, NO_TEXT, UnreadableDocument, explain
 from app.core.embeddings.embedder import get_embedder
 from app.core.vectorstore.store import get_vector_store
 
 logger = logging.getLogger(__name__)
+
+
+def fail_interrupted() -> None:
+    """
+    Called when the server starts. Reading runs inside the server, so a restart
+    stops it, and the document would say "Processing" forever. We don't start
+    it again by ourselves: if this very file used up the memory and stopped the
+    server, that would repeat endlessly. The user gets a "Try again" button.
+    """
+    with SessionLocal() as db:
+        for document in db.query(Document).filter(Document.status.in_(("uploaded", "processing"))):
+            _mark_failed(db, document, INTERRUPTED, can_retry=True)
+        db.commit()
+
+
+def _mark_failed(db: Session, document: Document, reason: str, can_retry: bool) -> None:
+    document.status = "failed"
+    # merge = replace the reason of an earlier attempt, if there is one
+    db.merge(DocumentFailure(document_id=document.id, reason=reason, can_retry=can_retry))
 
 
 def process_document(document_id: int) -> None:
@@ -22,7 +44,7 @@ def process_document(document_id: int) -> None:
 
     Status transitions:
         uploaded → processing → ready
-                             → failed  (on any unhandled exception)
+                             → failed  (on any unhandled exception, with a reason)
     """
 
     db = SessionLocal()
@@ -35,6 +57,7 @@ def process_document(document_id: int) -> None:
             return
 
         document.status = "processing"
+        document.failure = None  # from an earlier attempt
         db.commit()
 
         logger.info(
@@ -54,10 +77,7 @@ def process_document(document_id: int) -> None:
 
         if not chunks:
             # PDF had no extractable text at all — probably a fully blank document.
-            raise ValueError(
-                f"No text could be extracted from document {document_id}. "
-                "The file may be blank or in an unsupported format."
-            )
+            raise UnreadableDocument(NO_TEXT)
 
         embedder = get_embedder()
         vectors = embedder.encode([c.text for c in chunks])
@@ -92,9 +112,10 @@ def process_document(document_id: int) -> None:
         # Best-effort status update — if the DB itself is broken this will also
         # fail, but we still want to close the session in the finally block.
         try:
+            db.rollback()  # if a commit failed, the session refuses work until this
             document = db.query(Document).filter(Document.id == document_id).first()
             if document:
-                document.status = "failed"
+                _mark_failed(db, document, *explain(exc))
                 db.commit()
         except Exception:
             logger.error("Could not update document status to failed", exc_info=True)
